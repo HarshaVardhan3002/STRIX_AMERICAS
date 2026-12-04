@@ -40,7 +40,10 @@ fn refusals<'a>(listed: &'a str, revision: &str) -> HashMap<&'a str, usize> {
 
 fn folder() -> Result<PathBuf> {
     let cfg = project_core::Config::load()?;
-    Ok(cfg.cache_subdir("shaders")?.with_file_name("pipelines"))
+    // Both made here: the first preparation on a new cache writes to
+    // `pipelines` before anything else has made it.
+    cfg.cache_subdir("shaders")?;
+    cfg.cache_subdir("pipelines")
 }
 
 pub fn run(
