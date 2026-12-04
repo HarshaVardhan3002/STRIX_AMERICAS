@@ -74,6 +74,26 @@ The launcher warns when GPU-accessible memory (GTT) is below 10240 MiB.
 hosts with 18 GiB or less. Below 12288 MiB available for the game, it may swap
 and stutter. A `systemd-inhibit sleep:idle` lock is held while the game runs.
 
+### Starting from another launcher
+
+`run.ps1` and `run.sh` are optional: any launcher can start the program.
+
+| Setting | Value |
+|---|---|
+| Program | `target\release\project.exe` in this checkout (after `build.ps1`) |
+| Arguments | `run "<game folder>" --execute`, plus `--console series-s` for Series S |
+| Working folder | This checkout, so that a `project.toml` here is found |
+| Log | `PROJECT_LOG_FILE=<this checkout>\local\run\launcher.log` |
+
+The game folder's `MicrosoftGame.config` names the executable. Without a
+manifest, the folder's only `.exe` is used. With the log in `local\run`,
+`monitor.cmd` finds and follows it by itself.
+
+A launcher that starts `project.exe` directly skips what `run.ps1` does
+around it. Settings in `run.conf` are not read, so pass them as environment
+variables (see [docs/SETTINGS.md](docs/SETTINGS.md)). Pipelines are not
+prepared first, so run `.\run.ps1 warm` once after each update.
+
 ### 16 GB of RAM
 
 The title allocates a fixed amount of memory at start: about 12 GB on Series X

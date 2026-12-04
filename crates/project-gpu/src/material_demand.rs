@@ -119,7 +119,7 @@ impl Sample {
             .as_ref()?;
         let bits = pool
             .free
-            .fetch_update(Relaxed, Relaxed, |bits| {
+            .try_update(Relaxed, Relaxed, |bits| {
                 (bits != 0).then(|| bits & (bits - 1))
             })
             .ok()?;

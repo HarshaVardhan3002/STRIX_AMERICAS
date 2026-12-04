@@ -14,7 +14,7 @@ pub(crate) fn after_dispatch(list: &HostList, pipeline: &HostPipeline) {
     let frame = crate::queue::presented() + 1;
     static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
     if LAST
-        .fetch_update(
+        .try_update(
             std::sync::atomic::Ordering::Relaxed,
             std::sync::atomic::Ordering::Relaxed,
             |last| (last == u64::MAX || frame.saturating_sub(last) >= 32).then_some(frame),

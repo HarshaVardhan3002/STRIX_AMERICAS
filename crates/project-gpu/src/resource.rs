@@ -2193,7 +2193,7 @@ static QUIET: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0
 fn quiet(may: bool) -> bool {
     use std::sync::atomic::Ordering::Relaxed;
     may && QUIET
-        .fetch_update(Relaxed, Relaxed, |left| left.checked_sub(1))
+        .try_update(Relaxed, Relaxed, |left| left.checked_sub(1))
         .is_ok()
 }
 

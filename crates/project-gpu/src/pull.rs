@@ -311,7 +311,7 @@ impl Reader {
         }
         // Reserve the entire new buffer while the old one is still alive.
         if EXTRA
-            .fetch_update(Ordering::AcqRel, Ordering::Relaxed, |used| {
+            .try_update(Ordering::AcqRel, Ordering::Relaxed, |used| {
                 let want = used + capacity as u64;
                 (want <= EXTRA_LIMIT).then_some(want)
             })
