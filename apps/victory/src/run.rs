@@ -96,6 +96,12 @@ fn use_fsr(
     from_menu: bool,
 ) -> Result<std::path::PathBuf> {
     fsr_4k::prepare_fsr_4k(prepared, preset)?;
+    if preset == fsr_4k::FsrPreset::UltraQuality {
+        // The SDK has no profile of this ratio: the upscaler is sized for it
+        // and told it by the HLE (`fidelityfx::render_scale_override`).
+        // SAFETY: no title code has run yet.
+        unsafe { std::env::set_var("VICTORY_FSR_RENDER_SCALE", preset.render_scale().to_string()) };
+    }
     let asked = victory_loader::resolution::asked_output();
     let display_mode = asked
         .map(|(w, h)| format!("{w}x{h}"))

@@ -11,6 +11,11 @@ const STOCK_SDR_MODE: [u8; 16] = [0, 15, 0, 0, 112, 8, 0, 0, 60, 0, 0, 0, 1, 0, 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum FsrPreset {
     Native,
+    /// 75% of the output's width and height (1080p for 1440p, 1620p for
+    /// 4K): between Native AA and Quality. FSR's own profiles have no such
+    /// ratio; the SDK is told Quality, and the upscaler is sized for this
+    /// one (`VICTORY_FSR_RENDER_SCALE`, set by the run).
+    UltraQuality,
     Quality,
     Balanced,
     Performance,
@@ -26,7 +31,7 @@ impl FsrPreset {
                 .map(Some)
                 .with_context(|| {
                     format!(
-                        "VICTORY_FSR_4K={name}: expected native, quality, balanced, performance, ultra-performance or 0"
+                        "VICTORY_FSR_4K={name}: expected native, ultra-quality, quality, balanced, performance, ultra-performance or 0"
                     )
                 }),
             Err(error) => Err(error.into()),
@@ -43,6 +48,7 @@ impl FsrPreset {
     pub(super) fn from_name(name: &str) -> Option<Self> {
         match name {
             "native" | "nativeaa" | "native_aa" => Some(Self::Native),
+            "ultra-quality" | "ultra_quality" | "ultraquality" => Some(Self::UltraQuality),
             "quality" => Some(Self::Quality),
             "balanced" => Some(Self::Balanced),
             "performance" => Some(Self::Performance),
@@ -56,6 +62,7 @@ impl FsrPreset {
     pub(super) fn name(self) -> &'static str {
         match self {
             Self::Native => "native",
+            Self::UltraQuality => "ultra-quality",
             Self::Quality => "quality",
             Self::Balanced => "balanced",
             Self::Performance => "performance",
@@ -67,7 +74,7 @@ impl FsrPreset {
     pub(super) fn mode(self) -> u8 {
         match self {
             Self::Native => 0,
-            Self::Quality => 1,
+            Self::UltraQuality | Self::Quality => 1,
             Self::Balanced => 2,
             Self::Performance => 3,
             Self::UltraPerformance => 4,
@@ -77,6 +84,7 @@ impl FsrPreset {
     pub(super) fn render_scale(self) -> f32 {
         match self {
             Self::Native => 1.0,
+            Self::UltraQuality => 0.75,
             Self::Quality => 2.0 / 3.0,
             Self::Balanced => 1.0 / 1.7,
             Self::Performance => 0.5,
@@ -199,6 +207,9 @@ mod tests {
             assert_eq!(FsrPreset::Balanced.render_size_for(output), balanced);
             assert_eq!(FsrPreset::Performance.render_size_for(output), performance);
         }
+        assert_eq!(FsrPreset::UltraQuality.render_size_for([2560, 1440]), [1920, 1080]);
+        assert_eq!(FsrPreset::UltraQuality.render_size_for([3840, 2160]), [2880, 1620]);
+        assert_eq!(FsrPreset::from_name("ultra-quality"), Some(FsrPreset::UltraQuality));
     }
 
     #[test]

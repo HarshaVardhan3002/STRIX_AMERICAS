@@ -179,6 +179,20 @@ pub fn borderless() -> bool {
     *ON.get_or_init(|| switch::on("VICTORY_BORDERLESS"))
 }
 
+/// `VICTORY_VSYNC` (on unless `0`): each frame is presented at the screen's
+/// next refresh, never torn. With a frame limit that divides the refresh
+/// rate (30 fps at 60, 120 or 180 Hz) the frames are also evenly spaced.
+/// `VICTORY_VSYNC=0`: presented at once, tearing where the system allows it
+/// (the least delay, for a screen with variable refresh).
+pub fn vsync() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var_os("VICTORY_VSYNC").is_none_or(|v| v != "0");
+        tracing::info!(on, "vsync (VICTORY_VSYNC)");
+        on
+    })
+}
+
 /// Frames the title has begun (its frame waits that ended), for logs.
 pub fn frames_begun() -> u64 {
     frame::current()

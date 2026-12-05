@@ -813,6 +813,13 @@ extern "C" fn ffxCreateContext(
     }
     // SAFETY: an upscaler description, by its type.
     let mut upscale = Box::new(unsafe { desc.cast::<CreateUpscale>().read() });
+    // Sized for the overriding scale's render size, if the title asked less.
+    if let Some(want) = overridden_render(upscale.max_output)
+        && (upscale.max_render[0] < want[0] || upscale.max_render[1] < want[1])
+    {
+        tracing::info!(asked = ?upscale.max_render, to = ?want, "FidelityFX: the upscaler's largest render size raised to VICTORY_FSR_RENDER_SCALE's");
+        upscale.max_render = [upscale.max_render[0].max(want[0]), upscale.max_render[1].max(want[1])];
+    }
     let mut backend = Box::new(Backend {
         header: Header {
             kind: HOST_BACKEND,
@@ -960,7 +967,48 @@ extern "C" fn ffxConfigure(context: *mut *mut c_void, desc: *mut Header) -> u32 
         .map_or(NO_PROVIDER, |h| unsafe { (h.configure)(context, desc) })
 }
 
+/// `VICTORY_FSR_RENDER_SCALE` (0.5 to 1.0), set by the run for a profile
+/// of a ratio the SDK has none of (the 75% one): the render size the
+/// upscaler is told and sized for, in place of the quality mode's.
+pub fn render_scale_override() -> Option<f32> {
+    static SCALE: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
+    *SCALE.get_or_init(|| {
+        std::env::var("VICTORY_FSR_RENDER_SCALE")
+            .ok()
+            .and_then(|v| v.trim().parse::<f32>().ok())
+            .filter(|s| (0.5..=1.0).contains(s))
+    })
+}
+
+/// The render size of `display` at the overriding scale (the title's own
+/// arithmetic: single precision, cut off).
+fn overridden_render(display: [u32; 2]) -> Option<[u32; 2]> {
+    render_scale_override().map(|s| display.map(|d| (d as f32 * s) as u32))
+}
+
 extern "C" fn ffxQuery(context: *mut *mut c_void, desc: *mut Header) -> u32 {
+    // A render size asked for a quality mode, at the overriding scale.
+    if !desc.is_null()
+        // SAFETY: the title passes a query description header.
+        && unsafe { (*desc).kind } == GET_RENDER_RESOLUTION
+        && render_scale_override().is_some()
+    {
+        // SAFETY: matches `ffxQueryDescUpscaleGetRenderResolutionFromQualityMode`.
+        let q = unsafe { *desc.cast::<GetRenderResolution>() };
+        if let Some([rw, rh]) = overridden_render([q.display_width, q.display_height]) {
+            once!(info, display = ?(q.display_width, q.display_height), render = ?(rw, rh), "FidelityFX: render size told at VICTORY_FSR_RENDER_SCALE");
+            // SAFETY: the title's out pointers, if any.
+            unsafe {
+                if !q.out_render_width.is_null() {
+                    *q.out_render_width = rw;
+                }
+                if !q.out_render_height.is_null() {
+                    *q.out_render_height = rh;
+                }
+            }
+            return OK;
+        }
+    }
     if DLSS.get().is_some() && HOST.get().is_none() {
         if desc.is_null() {
             return PARAMETER;

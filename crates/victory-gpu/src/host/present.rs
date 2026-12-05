@@ -1130,13 +1130,18 @@ impl Host {
             crate::replay::record::present(texture, state);
             let mut showing = crate::timeline::span("the host's Present");
             let present_began = std::time::Instant::now();
-            let present_flags = if p.allow_tearing {
-                DXGI_PRESENT_ALLOW_TEARING
+            // With vsync (`crate::vsync`) each frame waits for the screen's
+            // next refresh, so no frame is shown torn; without it a frame is
+            // shown at once, tearing where the system allows it.
+            let (interval, present_flags) = if crate::vsync() {
+                (1, DXGI_PRESENT(0))
+            } else if p.allow_tearing {
+                (0, DXGI_PRESENT_ALLOW_TEARING)
             } else {
-                DXGI_PRESENT(0)
+                (0, DXGI_PRESENT(0))
             };
-            let mut status = p.swap_chain.Present(0, present_flags);
-            if p.allow_tearing && status == DXGI_ERROR_INVALID_CALL {
+            let mut status = p.swap_chain.Present(interval, present_flags);
+            if present_flags == DXGI_PRESENT_ALLOW_TEARING && status == DXGI_ERROR_INVALID_CALL {
                 status = p.swap_chain.Present(0, DXGI_PRESENT(0));
             }
             PRESENT_US.fetch_add(present_began.elapsed().as_micros() as u64, Ordering::Relaxed);

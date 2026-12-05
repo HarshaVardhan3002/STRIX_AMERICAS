@@ -218,13 +218,14 @@ pub(super) const DLSS5_STRENGTHS: [(&str, &str); 7] = [
     ("2.00", "2.00 (Max)"),
 ];
 
-pub(super) const PROFILES: [(&str, &str); 6] = [
+pub(super) const PROFILES: [(&str, &str); 7] = [
     ("off", "Game's own upscaler"),
     ("quality", "Quality (1440p to 4K)"),
     ("balanced", "Balanced (1270p to 4K)"),
     ("performance", "Performance (1080p to 4K)"),
     ("ultra-performance", "Ultra Performance (720p to 4K)"),
     ("native", "Native (100% Native AA)"),
+    ("ultra-quality", "Ultra Quality (75%: 1080p to 1440p)"),
 ];
 pub(super) const CAPS: [(&str, &str); 4] =
     [("33.333", "30 fps"), ("25.000", "40 fps"), ("16.667", "60 fps"), ("0.000", "Uncapped")];
