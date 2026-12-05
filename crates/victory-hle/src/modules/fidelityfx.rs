@@ -1423,39 +1423,7 @@ struct DispatchOutcome {
     code: u32,
     dispatch: DispatchUpscale,
     output_obj: *const Object,
-    used_dlss_sr: bool,
-    dlss_preset: i32,
-    nr_ran_in_hook: bool,
-    nr_inputs: Option<victory_gpu::neural::InFrameInputs>,
     backing_extents: [Option<(u64, u32)>; 7],
-}
-
-fn build_nr_inputs(
-    resolved: &[Option<(windows::Win32::Graphics::Direct3D12::ID3D12Resource, u32)>; 7],
-    dispatch: &DispatchUpscale,
-    create: &CreateUpscale,
-    output_size: [u32; 2],
-) -> Option<victory_gpu::neural::InFrameInputs> {
-    let color = resolved[6].clone()?;
-    let depth = resolved[1].clone()?;
-    let motion = resolved[2].clone()?;
-    let motion_size = if create.flags & DISPLAY_RESOLUTION_MOTION_VECTORS != 0 {
-        output_size
-    } else {
-        dispatch.render_size
-    };
-    Some(victory_gpu::neural::InFrameInputs {
-        color,
-        size: output_size,
-        depth: (depth.0, depth.1, dispatch.render_size),
-        motion: (motion.0, motion.1, motion_size),
-        motion_scale: dispatch.motion_scale,
-        depth_inverted: create.flags & (1 << 3) != 0,
-        exposure: resolved[3].clone(),
-        pre_exposure: f32::from_bits(dispatch.settings[3]),
-        hdr: create.flags & (1 << 0) != 0,
-        reset: dispatch.settings[4] & 0xff != 0,
-    })
 }
 
 fn record_dispatch_before(
@@ -1471,10 +1439,6 @@ fn record_dispatch_before(
         code: PARAMETER,
         dispatch,
         output_obj,
-        used_dlss_sr: false,
-        dlss_preset: 0,
-        nr_ran_in_hook: false,
-        nr_inputs: None,
         backing_extents: [None; 7],
     };
     // Alive for the call (the list holds them too).
@@ -1536,98 +1500,17 @@ fn record_dispatch_before(
         unsafe { t.GetDesc() }.Format.0
     }).collect::<Vec<_>>(), "FidelityFX: first upscaling, host formats of its textures");
 
-    // Optional DLSS 5 Super Resolution via command-list split.
-    if victory_gpu::dlss_sr::active()
-        && let (Some(color), Some(depth), Some(motion), Some(output)) = (
-            resolved[0].clone(),
-            resolved[1].clone(),
-            resolved[2].clone(),
-            resolved[6].clone(),
-        )
-    {
-        let sharpen_on = dispatch.settings[0] & 0xff != 0;
-        let sharpness = if sharpen_on { f32::from_bits(dispatch.settings[1]) } else { 0.0 };
-        let sr_inputs = victory_gpu::dlss_sr::DlssSrInputs {
-            color,
-            depth,
-            motion,
-            output,
-            exposure: resolved[3].clone(),
-            reactive_mask: resolved[4].clone(),
-            transparency_mask: resolved[5].clone(),
-            render_size: dispatch.render_size,
-            output_size,
-            jitter: dispatch.jitter,
-            motion_scale: dispatch.motion_scale,
-            pre_exposure: f32::from_bits(dispatch.settings[3]),
-            sharpness,
-            reset: dispatch.settings[4] & 0xff != 0,
-            ffx_flags: ctx.creation.description.flags,
-        };
-        if let Some((sr_hook, dlss_preset)) = victory_gpu::dlss_sr::prepare_hook(&host.device, sr_inputs) {
-            let nr_inputs = build_nr_inputs(&resolved, &dispatch, &ctx.creation.description, output_size);
-            let mut nr_ran_in_hook = false;
-            let hook: victory_gpu::external::QueueHook = if victory_gpu::neural::on()
-                && victory_gpu::neural::sync_mode()
-                && let Some(nr_in) = build_nr_inputs(&resolved, &dispatch, &ctx.creation.description, output_size)
-                && let Some(nr_hook) = victory_gpu::neural::prepare_in_frame_sync_hook(&host.device, nr_in)
-            {
-                nr_ran_in_hook = true;
-                Box::new(move |queue| {
-                    sr_hook(queue);
-                    nr_hook(queue);
-                })
-            } else {
-                sr_hook
-            };
-            return (
-                DispatchOutcome {
-                    code: OK,
-                    dispatch,
-                    output_obj,
-                    used_dlss_sr: true,
-                    dlss_preset,
-                    nr_ran_in_hook,
-                    nr_inputs,
-                    backing_extents,
-                },
-                Some(hook),
-            );
-        }
-    }
-
     dispatch.list = list.commands().as_raw();
     // SAFETY: the PC dispatch on host objects. The context is live and locked.
     let code = unsafe { (host.dispatch)(context, &raw mut dispatch.header) };
-    let mut nr_ran_in_hook = false;
-    let nr_hook = if code == OK
-        && victory_gpu::neural::on()
-        && victory_gpu::neural::sync_mode()
-        && let Some(nr_in) = build_nr_inputs(&resolved, &dispatch, &ctx.creation.description, output_size)
-    {
-        let h = victory_gpu::neural::prepare_in_frame_sync_hook(&host.device, nr_in);
-        nr_ran_in_hook = h.is_some();
-        h
-    } else {
-        None
-    };
-    let nr_inputs = if code == OK && !nr_ran_in_hook {
-        build_nr_inputs(&resolved, &dispatch, &ctx.creation.description, output_size)
-    } else {
-        None
-    };
     (
         DispatchOutcome {
             code,
             dispatch,
             output_obj,
-            used_dlss_sr: false,
-            dlss_preset: 0,
-            nr_ran_in_hook,
-            nr_inputs,
             backing_extents,
         },
-        nr_hook,
+        None,
     )
 }
 
@@ -1646,26 +1529,8 @@ fn record_dispatch_after(
         victory_gpu::external::output_written(outcome.output_obj);
         let inputs = prepare_inputs(dispatch, &ctx.creation.description);
         victory_gpu::framegen::prepare(list, &inputs);
-        victory_gpu::dlssg::capture(list, &inputs);
-        if !outcome.nr_ran_in_hook
-            && victory_gpu::neural::on()
-            && !victory_gpu::neural::sync_mode()
-            && let Some(nr_in) = outcome.nr_inputs.as_ref()
-        {
-            victory_gpu::neural::record_in_frame(&host.device, list.commands(), nr_in);
-        }
-
         static LAST_LABEL: Mutex<Option<String>> = Mutex::new(None);
-        let label = if outcome.used_dlss_sr {
-            format!(
-                "NVIDIA DLSS 5 SR ({}) · {}×{} → {}×{}",
-                victory_gpu::dlss_sr::preset_label(outcome.dlss_preset),
-                dispatch.render_size[0],
-                dispatch.render_size[1],
-                output_size[0],
-                output_size[1]
-            )
-        } else {
+        let label = {
             let name = other_name.unwrap_or(host.provider_name.as_str());
             format!(
                 "AMD FSR {name} (PC FidelityFX) · {}×{} → {}×{}",
@@ -1684,7 +1549,7 @@ fn record_dispatch_after(
 
         ctx.first_dispatch.call_once(|| {
             tracing::info!(
-                provider = if outcome.used_dlss_sr { "DLSS 5 SR" } else { host.provider_name.as_str() },
+                provider = host.provider_name.as_str(),
                 render = ?dispatch.render_size,
                 output = ?output_size,
                 backing_extents = ?outcome.backing_extents,

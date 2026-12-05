@@ -319,6 +319,18 @@ pub fn run(
             String::new()
         }
     );
+    // Without the shaders the pipelines name, every worker ends at once with
+    // nothing made and nothing refused, and its pipelines were dropped
+    // uncounted ("0 made ... 0 have no host pipeline, 0 ended their process").
+    if !all.is_empty()
+        && let Err((path, e)) = known::shaders_file(&dir)
+    {
+        anyhow::bail!(
+            "cannot open {} ({e}): the warm needs it beside known-pipelines.bin (both are written by runs with \
+             VICTORY_PIPELINE_BOOK=1; copy them together)",
+            path.display()
+        );
+    }
     if progress {
         println!("PROGRESS warm 0 {} 0 0 0", all.len());
         let _ = std::io::stdout().flush();

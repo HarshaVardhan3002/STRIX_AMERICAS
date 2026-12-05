@@ -314,6 +314,10 @@ pub(crate) enum Action {
     SavePipelines,
     /// A frame recorded (`VICTORY_RECORD`'s trigger file).
     Record,
+    /// Close the title's window, letting its own shutdown run.
+    Quit,
+    /// The same, then a new run (the exit code tells the launcher).
+    Restart,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -397,8 +401,15 @@ pub(crate) struct MenuState {
     bench_spot_name: String,
     bench_coords: [String; 4],
     bench_cash: String,
+    /// Changes picked in the Cheats tab and not applied yet ("Apply all
+    /// changes"): the relationship level and Jason's and Lucia's Criminal
+    /// Profile scores.
+    staged_relationship: Option<u8>,
+    staged_profiles: [Option<i8>; 2],
     bench_speed: u8,
     bench_fly: u16,
+    /// Target character for Fitness stats: `0` = Active, `1` = Jason, `2` = Lucia.
+    fitness_target: u8,
 }
 
 impl Default for MenuState {
@@ -430,8 +441,11 @@ impl Default for MenuState {
             bench_spot_name: String::new(),
             bench_coords: Default::default(),
             bench_cash: "100000".to_owned(),
+            staged_relationship: None,
+            staged_profiles: [None; 2],
             bench_speed: 4,
             bench_fly: 60,
+            fitness_target: 0,
         }
     }
 }
@@ -1406,220 +1420,6 @@ fn display_tab(ui: &mut egui::Ui, stats: &Stats, state: &mut MenuState, inspecto
         state.fsr_next = Some(picked);
     }
 
-    // DLSS 5 Neural Rendering (Neural Rendering only; SR & FG stay AMD FSR).
-    section_label(ui, "DLSS 5 Neural Rendering");
-    {
-        const NR_SCALES: [(f32, &str, &str); 6] = [
-            (0.0, "0", "Off"),
-            (0.25, "0.25", "25% (Ultra Fast)"),
-            (0.35, "0.35", "35% (Fast)"),
-            (0.5, "0.5", "50% (Balanced)"),
-            (0.75, "0.75", "75% (Quality)"),
-            (1.0, "1.0", "100% (Native)"),
-        ];
-        const NR_PRESETS: [(i32, &str); 3] = [(0, "Default"), (1, "Large (Quality)"), (2, "Small (Fastest)")];
-        const NR_STYLES: [(i32, &str); 3] = [(0, "Default"), (1, "Natural"), (2, "Cinematic")];
-        const NR_STRENGTHS: [(f32, &str); 7] = [
-            (0.25, "0.25"),
-            (0.50, "0.50"),
-            (0.75, "0.75"),
-            (1.00, "1.00 (Default)"),
-            (1.25, "1.25"),
-            (1.50, "1.50"),
-            (2.00, "2.00"),
-        ];
-
-        let mut cfg = crate::neural::config();
-        let orig = cfg;
-        let status = crate::neural::status();
-        let sub_status = if crate::neural::refused() {
-            Some(("Runtime unavailable (check dlss5nr folder)".to_owned(), AMBER))
-        } else if cfg.scale <= 0.0 {
-            Some(("AMD FSR handles SR & FG · NR off".to_owned(), DIM))
-        } else if let Some(ref st) = status {
-            let path = if st.in_frame { "HDR in-frame" } else { "present" };
-            if st.evaluation_ms > 0.0 {
-                Some((
-                    format!(
-                        "{}×{} · {:.1} ms ({:.1} eval/s) · {} kernels · {path}",
-                        st.network_size.0, st.network_size.1, st.evaluation_ms, st.evaluations_per_second, st.native_kernels
-                    ),
-                    TEAL,
-                ))
-            } else if !st.message.is_empty() {
-                Some((st.message.clone(), AMBER))
-            } else {
-                Some(("Loading neural network...".to_owned(), AMBER))
-            }
-        } else {
-            Some(("Initializing ZLUDA/HIP runtime...".to_owned(), AMBER))
-        };
-
-        let cur_scale_idx = NR_SCALES
-            .iter()
-            .enumerate()
-            .min_by(|(_, a), (_, b)| (a.0 - cfg.scale).abs().total_cmp(&(b.0 - cfg.scale).abs()))
-            .map_or(0, |(i, _)| i);
-        let scale_active = glass_row(
-            ui,
-            state,
-            "display.dlss5.scale",
-            "Neural scale",
-            sub_status.as_ref().map(|(s, c)| (s.as_str(), *c)),
-            None,
-            cfg.scale > 0.0,
-            |ui| {
-                egui::ComboBox::from_id_salt("victory dlss5 scale")
-                    .selected_text(RichText::new(NR_SCALES[cur_scale_idx].2).size(11.5).color(TEXT))
-                    .width(154.0)
-                    .show_ui(ui, |ui| {
-                        for &(v, _, label) in &NR_SCALES {
-                            if ui.selectable_label((cfg.scale - v).abs() < 0.02, label).clicked() {
-                                cfg.scale = v;
-                            }
-                        }
-                    });
-            },
-        );
-        if scale_active {
-            *inspector = InspectorInfo {
-                title: "DLSS 5 Neural Rendering Scale".to_owned(),
-                body: "Runs NVIDIA DLSS 5 Neural Rendering live in-frame after AMD FSR upscale (with HDR depth & motion vectors). Set Off to disable.".to_owned(),
-                reset_entry: None,
-            };
-        }
-
-        if cfg.scale > 0.0 {
-            let mode_lbl = if cfg.sync_mode { "Sync (Zero Lag)" } else { "Async (Low Cost)" };
-            let mode_active = glass_row(ui, state, "display.dlss5.mode", "Execution mode", None, None, false, |ui| {
-                egui::ComboBox::from_id_salt("victory dlss5 mode")
-                    .selected_text(RichText::new(mode_lbl).size(11.5).color(TEXT))
-                    .width(154.0)
-                    .show_ui(ui, |ui| {
-                        if ui.selectable_label(!cfg.sync_mode, "Async (Low Cost)").clicked() {
-                            cfg.sync_mode = false;
-                        }
-                        if ui.selectable_label(cfg.sync_mode, "Sync (Zero Lag)").clicked() {
-                            cfg.sync_mode = true;
-                        }
-                    });
-            });
-            if mode_active {
-                *inspector = InspectorInfo {
-                    title: "DLSS 5 Execution Mode".to_owned(),
-                    body: "Async runs neural inference on a background HIP/ZLUDA thread (~0 FPS drop); Sync waits inline each frame for zero lag.".to_owned(),
-                    reset_entry: None,
-                };
-            }
-
-            let preset_lbl = NR_PRESETS
-                .iter()
-                .find(|(p, _)| *p == cfg.network_preset)
-                .map_or("Default", |(_, l)| *l);
-            let preset_active = glass_row(ui, state, "display.dlss5.preset", "Network preset", None, None, false, |ui| {
-                egui::ComboBox::from_id_salt("victory dlss5 preset")
-                    .selected_text(RichText::new(preset_lbl).size(11.5).color(TEXT))
-                    .width(154.0)
-                    .show_ui(ui, |ui| {
-                        for &(p, label) in &NR_PRESETS {
-                            if ui.selectable_label(cfg.network_preset == p, label).clicked() {
-                                cfg.network_preset = p;
-                            }
-                        }
-                    });
-            });
-            if preset_active {
-                *inspector = InspectorInfo {
-                    title: "DLSS 5 Network Preset".to_owned(),
-                    body: "Selects model size: Default, Large (higher fidelity), or Small (fastest evaluation on RX 7900 XTX).".to_owned(),
-                    reset_entry: None,
-                };
-            }
-
-            let style_lbl = NR_STYLES.iter().find(|(s, _)| *s == cfg.style).map_or("Default", |(_, l)| *l);
-            let style_active = glass_row(ui, state, "display.dlss5.style", "Neural style", None, None, false, |ui| {
-                egui::ComboBox::from_id_salt("victory dlss5 style")
-                    .selected_text(RichText::new(style_lbl).size(11.5).color(TEXT))
-                    .width(154.0)
-                    .show_ui(ui, |ui| {
-                        for &(st, label) in &NR_STYLES {
-                            if ui.selectable_label(cfg.style == st, label).clicked() {
-                                cfg.style = st;
-                            }
-                        }
-                    });
-            });
-            if style_active {
-                *inspector = InspectorInfo {
-                    title: "DLSS 5 Neural Style".to_owned(),
-                    body: "Adjusts tone and texture look of the neural enhancement pass (Default, Natural, Cinematic).".to_owned(),
-                    reset_entry: None,
-                };
-            }
-
-            let cur_str_idx = NR_STRENGTHS
-                .iter()
-                .enumerate()
-                .min_by(|(_, a), (_, b)| (a.0 - cfg.detail_strength).abs().total_cmp(&(b.0 - cfg.detail_strength).abs()))
-                .map_or(3, |(i, _)| i);
-            let str_active = glass_row(ui, state, "display.dlss5.strength", "Detail strength", None, None, false, |ui| {
-                egui::ComboBox::from_id_salt("victory dlss5 strength")
-                    .selected_text(RichText::new(NR_STRENGTHS[cur_str_idx].1).size(11.5).color(TEXT))
-                    .width(154.0)
-                    .show_ui(ui, |ui| {
-                        for &(v, label) in &NR_STRENGTHS {
-                            if ui.selectable_label((cfg.detail_strength - v).abs() < 0.05, label).clicked() {
-                                cfg.detail_strength = v;
-                            }
-                        }
-                    });
-            });
-            if str_active {
-                *inspector = InspectorInfo {
-                    title: "DLSS 5 Detail Strength".to_owned(),
-                    body: "Controls how strongly neural surface and lighting details are blended (1.00 = default).".to_owned(),
-                    reset_entry: None,
-                };
-            }
-
-            if !cfg.sync_mode {
-                let mot_active = glass_row(
-                    ui,
-                    state,
-                    "display.dlss5.motion",
-                    "Follow motion vectors",
-                    None,
-                    None,
-                    cfg.follow_motion,
-                    |ui| {
-                        vice_toggle(ui, &mut cfg.follow_motion);
-                    },
-                );
-                if mot_active {
-                    *inspector = InspectorInfo {
-                        title: "Follow Motion Vectors".to_owned(),
-                        body: "Warps cached async neural frames using scene motion vectors to prevent lag during camera pans.".to_owned(),
-                        reset_entry: None,
-                    };
-                }
-            }
-        }
-
-        if cfg != orig {
-            crate::neural::set_config(cfg);
-            let scale_key = NR_SCALES
-                .iter()
-                .min_by(|a, b| (a.0 - cfg.scale).abs().total_cmp(&(b.0 - cfg.scale).abs()))
-                .map_or("0", |x| x.1);
-            super::save("dlss5_scale", scale_key);
-            super::save("dlss5_mode", if cfg.sync_mode { "sync" } else { "async" });
-            super::save("dlss5_preset", &cfg.network_preset.to_string());
-            super::save("dlss5_style", &cfg.style.to_string());
-            super::save("dlss5_strength", &format!("{:.2}", cfg.detail_strength));
-            super::save("dlss5_follow_motion", if cfg.follow_motion { "1" } else { "0" });
-        }
-    }
-
     section_label(ui, "Post-Processing");
     for e in crate::live::entries().iter().filter(|e| e.group == "Post-processing") {
         entry_row(ui, state, e, Some(("Switches live on next frame", DIM)), inspector);
@@ -2108,10 +1908,18 @@ fn cheat_description(cheat: super::feed::Cheat) -> &'static str {
         Cheat::RemoveClothing { .. } => "Removes the selected outfit or clothing item from your active character.",
         Cheat::RefreshCatalogs => "Re-scans the game's live vehicle, weather, and active character wardrobe catalogs.",
         Cheat::Teleport { .. } => "Moves the player (or the player's vehicle) to a saved spot or typed world position.",
-        Cheat::SetCash(_) => "Sets the player's cash to exactly the amount typed.",
+        Cheat::SetCash(_) => "Sets physical wallet cash (used by ATMs and shops) to the exact amount typed.",
+        Cheat::SetBuckMe(_) => "Sets your BuckMe account balance directly to the exact amount typed.",
         Cheat::SpeedBoost(_) => "Multiplies how far the player moves each frame, on foot and in vehicles.",
         Cheat::Fly(_) => "Holds the player in the air and moves them with the arrow keys and Page Up / Page Down.",
         Cheat::ResetTestState(_) => "Health full, wanted level 0, vehicle repaired and cash set: the state a test starts from.",
+        Cheat::SetRelationship(_) => "Changes Jason & Lucia's shared relationship level (Running on Empty 1/4, Not So Hot 2/4, Crazy in Love 3/4, Hot Together 4/4). The pause menu shows it the next time it is opened.",
+        Cheat::SetCharacterProfile { .. } => "Changes Jason's or Lucia's own Criminal Profile (Professional, Hardened, Violent, Psycho), as their sheet in the pause menu shows it the next time the menu is opened.",
+        Cheat::SetPhysicalLevel { .. } => "Sets the active player's Physical Level attributes (Strength, Cardio, Focus, etc.) directly through the game's attribute rank table and updates HUD meters and bonuses live.",
+        Cheat::SetFitnessStat { .. } => "Sets the active character's Fitness stats (Muscle, Cardio, Focus, Weight) directly in the game's stats manager.",
+        Cheat::InfiniteAmmo(_) => "Sets the weapon inventory's infinite ammo flag on your active character so firing never consumes ammo.",
+        Cheat::AimAssist(_) => "Forces full wide hard aim lock-on whenever aiming with a gun (LT), overriding free-aim or mission restrictions.",
+        Cheat::OneShotMode(_) => "Makes every player shot either instantly incapacitate or instantly kill any NPC (never affects the player).",
     }
 }
 
@@ -2711,27 +2519,179 @@ fn bench_tools(
         };
     }
     tools_panel(ui, |ui| {
+        let buckme_ok = allowed_of(Cheat::SetBuckMe(0)).is_ok();
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Cash $").size(11.5).color(TEXT));
+            ui.label(RichText::new("Amount $").size(11.5).color(TEXT));
             ui.add(egui::TextEdit::singleline(&mut state.bench_cash).desired_width(96.0));
             let dollars = state.bench_cash.trim().replace([',', '_'], "").parse::<i64>().ok().filter(|d| (0..=2_000_000_000).contains(d));
-            if chip_button(ui, "Set cash", false, cash_ok && dollars.is_some()).clicked()
+            if chip_button(ui, "Set Cash", false, cash_ok && dollars.is_some())
+                .on_hover_text("Sets physical Wallet Cash (pocket cash for ATMs/shops)")
+                .clicked()
                 && let Some(d) = dollars
             {
                 feed::request_cheat(Cheat::SetCash(d));
             }
-            if chip_button(ui, "Reset test state", true, reset_ok && dollars.is_some())
+            if chip_button(ui, "Set BuckMe", true, buckme_ok && dollars.is_some())
+                .on_hover_text("Sets your BuckMe digital account balance directly")
+                .clicked()
+                && let Some(d) = dollars
+            {
+                feed::request_cheat(Cheat::SetBuckMe(d));
+            }
+            if chip_button(ui, "Reset test state", false, reset_ok && dollars.is_some())
                 .on_hover_text("Health full, wanted level 0, vehicle repaired, cash set to this amount")
                 .clicked()
                 && let Some(d) = dollars
             {
                 feed::request_cheat(Cheat::ResetTestState(d));
             }
-            if let Some(c) = feed::player_cash() {
-                ui.label(RichText::new(format!("now ${c}")).size(10.5).color(DIM));
-            }
         });
+        if feed::player_cash().is_some() || feed::player_buckme().is_some() {
+            let cash_s = feed::player_cash().map_or_else(|| "-".to_owned(), |c| format!("${c}"));
+            let buck_s = feed::player_buckme().map_or_else(|| "-".to_owned(), |b| format!("${b}"));
+            ui.label(RichText::new(format!("Wallet Cash: {cash_s}   ·   BuckMe: {buck_s}")).size(10.5).color(DIM));
+        }
     });
+}
+
+/// The relationship card (Jason & Lucia's shared level) and the Criminal
+/// Profile card (each character's own), with "Apply all changes": a click
+/// on a level or tier only stages it; the button sends every staged change.
+/// The game's pause menu shows them the next time it is opened.
+fn profile_cards(
+    ui: &mut egui::Ui,
+    state: &mut MenuState,
+    inspector: &mut InspectorInfo,
+    allowed_of: &dyn Fn(super::feed::Cheat) -> Result<(), String>,
+) {
+    use super::feed::{self, Cheat};
+    let rel_ok = allowed_of(Cheat::SetRelationship(0)).is_ok();
+    let prof_ok = allowed_of(Cheat::SetCharacterProfile { who: 0, score: 0 }).is_ok();
+    let rel_live = feed::relationship();
+    let profiles = feed::character_profiles();
+    let tier_color = |t: u8| match t {
+        0 => TEAL,
+        1 => AMBER,
+        2 => Color32::from_rgb(245, 148, 66),
+        _ => BAD,
+    };
+
+    // Relationship.
+    let rel_resp = egui::Frame::new()
+        .fill(GLASS_PANEL)
+        .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+        .corner_radius(2.0)
+        .inner_margin(Margin::symmetric(10, 7))
+        .show(ui, |ui| {
+            ui.set_width((ui.available_width() - 2.0).max(160.0));
+            ui.spacing_mut().item_spacing = vec2(5.0, 5.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Relationship (Jason & Lucia)").size(12.0).strong().color(TEXT));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let (text, col) = match rel_live {
+                        Some(s) => (format!("now {} ({}/4)", s.label(), s.effective_tier() + 1), tier_color(3 - s.effective_tier())),
+                        None => ("Live once in world".to_owned(), DIM),
+                    };
+                    ui.label(RichText::new(text).size(10.5).strong().color(col));
+                });
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+                for level in 0u8..=3 {
+                    let picked = state.staged_relationship.or(rel_live.map(|s| s.effective_tier())) == Some(level);
+                    let label = format!("{} {}/4", feed::relationship_label(level), level + 1);
+                    if chip_button(ui, &label, picked, rel_ok).clicked() {
+                        state.staged_relationship = Some(level);
+                    }
+                }
+            });
+        })
+        .response;
+    if rel_resp.hovered() {
+        *inspector = InspectorInfo {
+            title: "Relationship".to_owned(),
+            body: cheat_description(Cheat::SetRelationship(0)).to_owned(),
+            reset_entry: None,
+        };
+    }
+    ui.add_space(4.0);
+
+    // Each character's Criminal Profile.
+    let prof_resp = egui::Frame::new()
+        .fill(GLASS_PANEL)
+        .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+        .corner_radius(2.0)
+        .inner_margin(Margin::symmetric(10, 7))
+        .show(ui, |ui| {
+            ui.set_width((ui.available_width() - 2.0).max(160.0));
+            ui.spacing_mut().item_spacing = vec2(5.0, 5.0);
+            ui.label(RichText::new("Criminal profile (per character)").size(12.0).strong().color(TEXT));
+            for (i, name) in ["Jason", "Lucia"].iter().enumerate() {
+                let live = profiles[i];
+                let shown = state.staged_profiles[i].map(f32::from).or(live);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+                    ui.label(RichText::new(format!("{name:<6}")).size(11.5).strong().color(TEXT));
+                    for (t, label) in feed::CRIMINAL_PROFILES.iter().enumerate() {
+                        let picked = shown.is_some_and(|s| usize::from(feed::criminal_profile_tier(s)) == t);
+                        if chip_button(ui, label, picked, prof_ok).clicked() {
+                            state.staged_profiles[i] = Some(feed::CRIMINAL_PROFILE_SCORES[t]);
+                        }
+                    }
+                    let mut score = i32::from(state.staged_profiles[i].unwrap_or_else(|| live.map_or(0, |l| l.round().clamp(-100.0, 100.0) as i8)));
+                    let r = ui.add_enabled(prof_ok, egui::Slider::new(&mut score, -100..=100).text("score"));
+                    if r.changed() {
+                        state.staged_profiles[i] = Some(score as i8);
+                    }
+                    let now = match live {
+                        Some(l) => format!("now {} ({l:.0})", feed::criminal_profile_label(l)),
+                        None => "not loaded".to_owned(),
+                    };
+                    ui.label(RichText::new(now).size(10.5).color(live.map_or(DIM, |l| tier_color(feed::criminal_profile_tier(l)))));
+                });
+            }
+        })
+        .response;
+    if prof_resp.hovered() {
+        *inspector = InspectorInfo {
+            title: "Criminal Profile".to_owned(),
+            body: cheat_description(Cheat::SetCharacterProfile { who: 0, score: 0 }).to_owned(),
+            reset_entry: None,
+        };
+    }
+
+    // Apply all staged changes.
+    let mut pending: Vec<Cheat> = Vec::new();
+    if let Some(level) = state.staged_relationship
+        && rel_live.is_none_or(|s| s.effective_tier() != level)
+    {
+        pending.push(Cheat::SetRelationship(level));
+    }
+    for (i, staged) in state.staged_profiles.iter().enumerate() {
+        if let Some(score) = *staged
+            && profiles[i].is_none_or(|l| (l - f32::from(score)).abs() >= 0.5)
+        {
+            pending.push(Cheat::SetCharacterProfile { who: i as u8 + 1, score });
+        }
+    }
+    ui.horizontal(|ui| {
+        let label = if pending.is_empty() { "Apply all changes".to_owned() } else { format!("Apply all changes ({})", pending.len()) };
+        if chip_button(ui, &label, !pending.is_empty(), !pending.is_empty()).clicked() {
+            for cheat in pending.drain(..) {
+                feed::request_cheat(cheat);
+            }
+            state.staged_relationship = None;
+            state.staged_profiles = [None; 2];
+        }
+        if chip_button(ui, "Discard", false, state.staged_relationship.is_some() || state.staged_profiles.iter().any(Option::is_some))
+            .clicked()
+        {
+            state.staged_relationship = None;
+            state.staged_profiles = [None; 2];
+        }
+        ui.label(RichText::new("Close and reopen the pause menu to see the changes.").size(10.5).color(DIM));
+    });
+    ui.add_space(4.0);
 }
 
 fn cheats_tab(ui: &mut egui::Ui, state: &mut MenuState, inspector: &mut InspectorInfo) {
@@ -2831,6 +2791,93 @@ fn cheats_tab(ui: &mut egui::Ui, state: &mut MenuState, inspector: &mut Inspecto
         };
     }
 
+    let ammo_ok = allowed_of(Cheat::InfiniteAmmo(false)).is_ok();
+    let mut inf_ammo = super::feed::infinite_ammo();
+    let ammo_active = glass_row(
+        ui,
+        state,
+        "cheat.infinite_ammo",
+        "Infinite ammo",
+        Some(("Weapons never consume ammo while on", DIM)),
+        None,
+        inf_ammo,
+        |ui| {
+            ui.add_enabled_ui(ammo_ok, |ui| {
+                if vice_toggle(ui, &mut inf_ammo).changed() {
+                    super::feed::request_cheat(Cheat::InfiniteAmmo(inf_ammo));
+                }
+            });
+        },
+    );
+    if ammo_active {
+        *inspector = InspectorInfo {
+            title: "Infinite Ammo".to_owned(),
+            body: cheat_description(Cheat::InfiniteAmmo(false)).to_owned(),
+            reset_entry: None,
+        };
+    }
+
+    let aim_ok = allowed_of(Cheat::AimAssist(false)).is_ok();
+    let mut aim_assist = super::feed::aim_assist();
+    let aim_active = glass_row(
+        ui,
+        state,
+        "cheat.aim_assist",
+        "Hard aim lock-on",
+        Some(("LT auto hard-locks onto targets with guns", DIM)),
+        None,
+        aim_assist,
+        |ui| {
+            ui.add_enabled_ui(aim_ok, |ui| {
+                if vice_toggle(ui, &mut aim_assist).changed() {
+                    super::feed::request_cheat(Cheat::AimAssist(aim_assist));
+                }
+            });
+        },
+    );
+    if aim_active {
+        *inspector = InspectorInfo {
+            title: "Hard Aim Lock-On".to_owned(),
+            body: cheat_description(Cheat::AimAssist(false)).to_owned(),
+            reset_entry: None,
+        };
+    }
+
+    let oneshot_ok = allowed_of(Cheat::OneShotMode(0)).is_ok();
+    let oneshot = super::feed::one_shot_mode();
+    let oneshot_sub = match oneshot {
+        1 => ("1-shot kill active", BAD),
+        2 => ("1-shot incapacitate active", AMBER),
+        _ => ("Normal weapon damage", DIM),
+    };
+    let oneshot_active = glass_row(
+        ui,
+        state,
+        "cheat.one_shot",
+        "One-shot mode",
+        Some(oneshot_sub),
+        None,
+        oneshot != 0,
+        |ui| {
+            if chip_button(ui, "1-Shot Kill", oneshot == 1, oneshot_ok).clicked() {
+                super::feed::request_cheat(Cheat::OneShotMode(if oneshot == 1 { 0 } else { 1 }));
+            }
+            if chip_button(ui, "1-Shot Incap", oneshot == 2, oneshot_ok).clicked() {
+                super::feed::request_cheat(Cheat::OneShotMode(if oneshot == 2 { 0 } else { 2 }));
+            }
+            if chip_button(ui, "Off", oneshot == 0, oneshot_ok).clicked() {
+                super::feed::request_cheat(Cheat::OneShotMode(0));
+            }
+        },
+    );
+    if oneshot_active {
+        *inspector = InspectorInfo {
+            title: "One-Shot Mode".to_owned(),
+            body: cheat_description(Cheat::OneShotMode(0)).to_owned(),
+            reset_entry: None,
+        };
+    }
+
     let heal_ok = allowed_of(Cheat::Heal).is_ok();
     let cash_ok = allowed_of(Cheat::AddCash).is_ok();
     let clear_ok = allowed_of(Cheat::ClearWanted).is_ok();
@@ -2860,6 +2907,155 @@ fn cheats_tab(ui: &mut egui::Ui, state: &mut MenuState, inspector: &mut Inspecto
             reset_entry: None,
         };
     }
+
+    // Relationship (shared) and each character's Criminal Profile: picks are
+    // staged, then "Apply all changes" makes them in one go.
+    profile_cards(ui, state, inspector, &allowed_of);
+
+    let phys_ok = allowed_of(Cheat::SetPhysicalLevel { slot: 0, level: 0 }).is_ok();
+    let fit_ok = allowed_of(Cheat::SetFitnessStat { owner: 0, stat: 0, value: 0 }).is_ok();
+    let phys = super::feed::physical_state();
+    let phys_resp = egui::Frame::new()
+        .fill(GLASS_PANEL)
+        .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+        .corner_radius(2.0)
+        .inner_margin(Margin::symmetric(10, 7))
+        .show(ui, |ui| {
+            ui.set_width((ui.available_width() - 2.0).max(160.0));
+            ui.spacing_mut().item_spacing = vec2(5.0, 5.0);
+            ui.horizontal(|ui| {
+                let title = if phys.character.is_empty() {
+                    "Physical level & fitness".to_owned()
+                } else {
+                    format!("Physical level ({})", phys.character)
+                };
+                ui.label(RichText::new(title).size(12.0).strong().color(TEXT));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if chip_button(ui, "Max all", false, phys_ok).clicked() {
+                        super::feed::request_cheat(Cheat::SetPhysicalLevel { slot: u8::MAX, level: u8::MAX });
+                    }
+                    if chip_button(ui, "Reset all", false, phys_ok).clicked() {
+                        super::feed::request_cheat(Cheat::SetPhysicalLevel { slot: u8::MAX, level: 0 });
+                    }
+                });
+            });
+
+            if phys.attrs.is_empty() {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Levels load once in world:").size(10.5).color(DIM));
+                    for lvl in [0u8, 1, 2, 3, 4] {
+                        if chip_button(ui, &format!("All Lv {lvl}"), false, phys_ok).clicked() {
+                            super::feed::request_cheat(Cheat::SetPhysicalLevel { slot: u8::MAX, level: lvl });
+                        }
+                    }
+                });
+            } else {
+                for a in &phys.attrs {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(&a.name).size(11.0).color(TEXT));
+                        ui.label(
+                            RichText::new(format!("Lv {}/{}", a.rank, a.max_rank))
+                                .size(10.5)
+                                .strong()
+                                .color(if a.rank >= a.max_rank && a.max_rank > 0 { TEAL } else { AMBER }),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if chip_button(ui, "Max", a.rank >= a.max_rank && a.max_rank > 0, phys_ok).clicked() {
+                                super::feed::request_cheat(Cheat::SetPhysicalLevel {
+                                    slot: a.slot,
+                                    level: u8::MAX,
+                                });
+                            }
+                            let next_lv = (a.base_rank + 1).clamp(a.min_rank, a.max_rank.max(a.min_rank)) as u8;
+                            let prev_lv = (a.base_rank - 1).clamp(a.min_rank, a.max_rank.max(a.min_rank)) as u8;
+                            if chip_button(ui, "+1", false, phys_ok && a.base_rank < a.max_rank).clicked() {
+                                super::feed::request_cheat(Cheat::SetPhysicalLevel { slot: a.slot, level: next_lv });
+                            }
+                            if chip_button(ui, "-1", false, phys_ok && a.base_rank > a.min_rank).clicked() {
+                                super::feed::request_cheat(Cheat::SetPhysicalLevel { slot: a.slot, level: prev_lv });
+                            }
+                            if chip_button(ui, "Min", a.base_rank <= a.min_rank, phys_ok).clicked() {
+                                super::feed::request_cheat(Cheat::SetPhysicalLevel {
+                                    slot: a.slot,
+                                    level: a.min_rank.max(0) as u8,
+                                });
+                            }
+                        });
+                    });
+                }
+            }
+
+            hairline(ui);
+            ui.horizontal(|ui| {
+                let target_lbl = match state.fitness_target {
+                    1 => "Fitness (Jason)",
+                    2 => "Fitness (Lucia)",
+                    _ => "Fitness (Active)",
+                };
+                ui.label(RichText::new(target_lbl).size(11.0).strong().color(TEXT));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if chip_button(ui, "Lucia", state.fitness_target == 2, fit_ok).clicked() {
+                        state.fitness_target = 2;
+                    }
+                    if chip_button(ui, "Jason", state.fitness_target == 1, fit_ok).clicked() {
+                        state.fitness_target = 1;
+                    }
+                    if chip_button(ui, "Active", state.fitness_target == 0, fit_ok).clicked() {
+                        state.fitness_target = 0;
+                    }
+                });
+            });
+            let owner = state.fitness_target;
+            let fit_vals = phys.fitness_for(owner);
+            for stat_idx in 0u8..4 {
+                let name = super::feed::fitness_stat_label(stat_idx);
+                let cur = fit_vals[stat_idx as usize];
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(name).size(11.0).color(DIM));
+                    let val_txt = cur.map_or_else(|| "--".to_owned(), |v| v.to_string());
+                    ui.label(RichText::new(val_txt).size(10.5).strong().color(TEXT));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let base_val = cur.unwrap_or(0);
+                        if chip_button(ui, "100", cur == Some(100), fit_ok).clicked() {
+                            super::feed::request_cheat(Cheat::SetFitnessStat { owner, stat: stat_idx, value: 100 });
+                        }
+                        if chip_button(ui, "+10", false, fit_ok).clicked() {
+                            super::feed::request_cheat(Cheat::SetFitnessStat {
+                                owner,
+                                stat: stat_idx,
+                                value: (base_val + 10).min(100),
+                            });
+                        }
+                        if chip_button(ui, "-10", false, fit_ok).clicked() {
+                            super::feed::request_cheat(Cheat::SetFitnessStat {
+                                owner,
+                                stat: stat_idx,
+                                value: (base_val - 10).max(0),
+                            });
+                        }
+                        if chip_button(ui, "50", cur == Some(50), fit_ok).clicked() {
+                            super::feed::request_cheat(Cheat::SetFitnessStat { owner, stat: stat_idx, value: 50 });
+                        }
+                        if chip_button(ui, "0", cur == Some(0), fit_ok).clicked() {
+                            super::feed::request_cheat(Cheat::SetFitnessStat { owner, stat: stat_idx, value: 0 });
+                        }
+                    });
+                });
+            }
+        })
+        .response;
+    if phys_resp.hovered() {
+        *inspector = InspectorInfo {
+            title: "Physical Level & Fitness".to_owned(),
+            body: format!(
+                "{} {}",
+                cheat_description(Cheat::SetPhysicalLevel { slot: 0, level: 0 }),
+                cheat_description(Cheat::SetFitnessStat { owner: 0, stat: 0, value: 0 }),
+            ),
+            reset_entry: None,
+        };
+    }
+    ui.add_space(4.0);
 
     // ------------------------------------------------------------------------
     // 2. Vehicle Spawner (Live Catalog + Search + Class Filter + Spawn Inside)
@@ -3818,6 +4014,14 @@ pub(crate) fn menu(ctx: &egui::Context, stats: &Stats, state: &mut MenuState, am
             body_ui.horizontal(|ui| {
                 let cap_badge = short_fps_cap_badge(crate::live::FRAME_INTERVAL_SET.get(), crate::live::FRAME_INTERVAL_MS.get());
                 ui.label(RichText::new(format!("{cap_badge} · F1/ESC close · Q/E tabs")).size(10.0).monospace().color(DIM));
+                ui.add_space(8.0);
+                // Leave the game through its own shutdown, as its own menu does.
+                if chip_button(ui, "Quit game", false, true).clicked() {
+                    actions.push(Action::Quit);
+                }
+                if chip_button(ui, "Restart game", false, true).clicked() {
+                    actions.push(Action::Restart);
+                }
 
                 if state.tab == Tab::Graphics {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

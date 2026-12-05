@@ -162,9 +162,11 @@ fn a_texture_not_there_yet_has_a_neutral_stand_in() {
             let desc = stand(98, dimension).unwrap_or_else(|| panic!("dimension {dimension}"));
             let (want, slices) = match dimension {
                 2 | 3 => (D3D12_RESOURCE_DIMENSION_TEXTURE1D, 1),
+                4 => (D3D12_RESOURCE_DIMENSION_TEXTURE2D, 1),
+                5 => (D3D12_RESOURCE_DIMENSION_TEXTURE2D, NEUTRAL_SLICES as u16),
                 8 => (D3D12_RESOURCE_DIMENSION_TEXTURE3D, 1),
                 9 | 10 => (D3D12_RESOURCE_DIMENSION_TEXTURE2D, 6),
-                _ => (D3D12_RESOURCE_DIMENSION_TEXTURE2D, 1),
+                _ => unreachable!("tested dimensions"),
             };
             assert_eq!((desc.Dimension, desc.DepthOrArraySize), (want, slices), "dimension {dimension}");
         }

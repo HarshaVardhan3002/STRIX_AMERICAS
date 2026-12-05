@@ -98,6 +98,15 @@ pub(crate) enum LegacyMul {
     /// number the program computes (a reciprocal of 0, a logarithm of 0) is
     /// still 0; 0 times one it reads is not.
     Data,
+    /// `clamp`: as `data` in what it takes to be finite, but a factor that may
+    /// not be is clamped to the finite floats (`min(max(x, -MAX), MAX)`, one
+    /// `v_maxmin`/`v_med3` on RDNA, shared by the products of the factor) and
+    /// the product is the host's. 0 times an infinity or no number the program
+    /// computes is still 0; a finite factor below 1 times one is a large
+    /// finite number instead of an infinity. No compare, no select, no lane
+    /// mask per product (the translation's largest addition: 759,000 such
+    /// tests in a frame's programs).
+    Clamp,
 }
 
 pub(super) fn legacy_mul_form() -> LegacyMul {
@@ -110,6 +119,7 @@ pub(super) fn legacy_mul_form() -> LegacyMul {
         Ok("plain") => LegacyMul::Plain,
         Ok("or") => LegacyMul::Or,
         Ok("data") => LegacyMul::Data,
+        Ok("clamp") => LegacyMul::Clamp,
         _ => LegacyMul::Exact,
     })
 }
@@ -123,6 +133,7 @@ pub fn legacy_mul_key() -> Option<&'static str> {
         LegacyMul::Plain => Some("plain"),
         LegacyMul::Or => Some("or"),
         LegacyMul::Data => Some("data"),
+        LegacyMul::Clamp => Some("clamp"),
     }
 }
 
@@ -239,6 +250,12 @@ pub fn set_host_native_fp16(supported: bool) {
 /// to `true` when no device was probed yet).
 pub fn host_native_fp16() -> bool {
     HOST_NATIVE_FP16.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A test's choice for [`Lower::native_f16_on`], for its thread only.
+    pub(crate) static TEST_NATIVE_FP16: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
 #[cfg(test)]

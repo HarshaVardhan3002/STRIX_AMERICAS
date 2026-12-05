@@ -52,14 +52,6 @@ pub mod dlss;
 mod draw;
 pub mod dxgi;
 #[cfg(windows)]
-mod dlss5_runtime;
-#[cfg(windows)]
-pub mod dlss_sr;
-#[cfg(windows)]
-pub mod dlssg;
-#[cfg(windows)]
-pub mod neural;
-#[cfg(windows)]
 pub mod external;
 pub mod fence;
 pub mod frame;
@@ -117,6 +109,8 @@ mod safecopy;
 mod sampler;
 #[cfg(windows)]
 pub mod shader_cache;
+#[cfg(windows)]
+mod shader_replace;
 #[cfg(windows)]
 mod memory;
 #[cfg(windows)]

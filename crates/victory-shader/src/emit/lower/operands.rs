@@ -364,6 +364,10 @@ impl<'a> Lower<'a> {
 
     /// Whether SM 6.2 native 16-bit `half` codegen is active for this shader.
     pub(crate) fn native_f16_on(&self) -> bool {
+        #[cfg(test)]
+        if let Some(on) = super::TEST_NATIVE_FP16.get() {
+            return on && !f16_nearest_on();
+        }
         super::super::native_fp16() && !f16_nearest_on()
     }
 
@@ -692,6 +696,22 @@ impl<'a> Lower<'a> {
         self.s.m.cast(c, Cast::Trunc, hi, self.s.t.i32)
     }
 
+    /// `min(max(x, -MAX), MAX)` with DXIL's FMax/FMin (a NaN operand gives
+    /// the other one): a number for every `x`, `x` itself where it is finite.
+    /// Made per product (`VICTORY_LEGACY_MUL=clamp`); the clean-up's merge
+    /// joins the clamps of one factor, and drops a clamp where `x` turns out
+    /// finite.
+    fn clamp_finite(&mut self, x: V) -> V {
+        let most = self.s.m.f32(f32::MAX.to_bits());
+        let least = self.s.m.f32((-f32::MAX).to_bits());
+        let hi = self.binary(35, x, least);
+        let v = self.binary(36, hi, most);
+        if let V::Inst(i) = v {
+            self.s.m.clamps.insert(i);
+        }
+        v
+    }
+
     /// `0 × anything = 0`, as in D3D9.
     pub(super) fn legacy_mul(&mut self, a: V, b: V) -> V {
         let c = self.cur;
@@ -699,6 +719,21 @@ impl<'a> Lower<'a> {
         let fm = crate::emit::fast_math();
         if form == LegacyMul::Plain {
             return self.s.m.bin_flags(c, Bin::Mul, a, b, fm);
+        }
+        if form == LegacyMul::Clamp {
+            // Each factor that may be an infinity or no number is clamped to
+            // the finite floats; then 0 times it is 0, and the host's product
+            // is the legacy one. A square, two finite factors, or a constant
+            // factor that is a number: the product as it is.
+            self.s.m.finite_reads = true;
+            let finite = |l: &Self, x: V| l.s.m.bounded(x, 12).is_some() || l.s.m.float_k(x).is_some_and(f32::is_finite);
+            let (fa, fb) = (finite(self, a), finite(self, b));
+            let (a2, b2) = if a == b || fa && fb {
+                (a, b)
+            } else {
+                (if fa { a } else { self.clamp_finite(a) }, if fb { b } else { self.clamp_finite(b) })
+            };
+            return self.s.m.bin_flags(c, Bin::Mul, a2, b2, fm);
         }
         if host_rdna() & super::super::rdna::LEGACY != 0 {
             let m = self.s.m.bin(c, Bin::Mul, a, b);

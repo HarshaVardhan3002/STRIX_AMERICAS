@@ -2264,6 +2264,7 @@ mod state {
     ) {
         super::count_draw();
         if indirect != 0 {
+            super::INDIRECT_MESH_X.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             static ONCE: std::sync::Once = std::sync::Once::new();
             ONCE.call_once(|| tracing::warn!("indirect mesh dispatches dropped"));
             return;
@@ -2345,15 +2346,18 @@ extern "system" fn execute_indirect(
 ) {
     count_draw();
     let Some((stride, args)) = crate::signature::layout(signature) else {
+        INDIRECT_SIG.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         return;
     };
     let address = crate::resource::buffer_bytes(arguments).map(|(p, _)| p as u64 + offset);
     let counter = crate::resource::buffer_bytes(count).map(|(p, _)| p as u64 + count_offset);
     let mut ran = false;
+    let mut matched_sig = false;
     #[cfg(windows)]
     if let ([[kind, ..]], Some(address)) = (args, address)
         && (count.is_null() || counter.is_some())
     {
+        matched_sig = true;
         const DISPATCH: u32 = 2;
         const DISPATCH_SINGLE: u32 = 105;
         let kind = if *kind == DISPATCH_SINGLE { DISPATCH } else { *kind };
@@ -2371,7 +2375,11 @@ extern "system" fn execute_indirect(
     if ran {
         return;
     }
-    INDIRECT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    if matched_sig {
+        INDIRECT_EXEC.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    } else {
+        INDIRECT_SIG.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
     static SEEN: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
     let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
     if !seen.contains(&(signature as usize)) {
@@ -2387,11 +2395,41 @@ extern "system" fn execute_indirect(
     }
 }
 
-/// Indirect executions dropped since the last call.
-pub(crate) fn take_indirect() -> u64 {
-    INDIRECT.swap(0, std::sync::atomic::Ordering::Relaxed)
+/// Per-reason counts of indirect executions dropped since the last snapshot.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct IndirectDropCounts {
+    /// Unsupported/unknown command signature or non-buffer arguments/counter.
+    pub sig: u64,
+    /// Supported signature that `State::execute_indirect` could not run.
+    pub exec: u64,
+    /// Indirect `DispatchMeshX` calls (group count in GPU memory).
+    pub mesh_x: u64,
 }
-static INDIRECT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+impl IndirectDropCounts {
+    pub(crate) const fn total(self) -> u64 {
+        self.sig + self.exec + self.mesh_x
+    }
+}
+
+/// Per-reason indirect executions dropped since the last call.
+pub(crate) fn take_indirect_reasons() -> IndirectDropCounts {
+    use std::sync::atomic::Ordering::Relaxed;
+    IndirectDropCounts {
+        sig: INDIRECT_SIG.swap(0, Relaxed),
+        exec: INDIRECT_EXEC.swap(0, Relaxed),
+        mesh_x: INDIRECT_MESH_X.swap(0, Relaxed),
+    }
+}
+
+/// Indirect executions dropped since the last call.
+#[allow(dead_code)]
+pub(crate) fn take_indirect() -> u64 {
+    take_indirect_reasons().total()
+}
+static INDIRECT_SIG: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static INDIRECT_EXEC: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static INDIRECT_MESH_X: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 fn count_dispatch() {
     DISPATCHES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }

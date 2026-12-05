@@ -171,52 +171,10 @@ pub(super) struct Choices {
     /// Active save profile name (`""` = built-in `"Default"` profile backed by
     /// the existing `<data>/<TitleId>/saves` folder).
     pub save_profile: String,
-    /// DLSS 5 Neural Rendering scale index into [`DLSS5_SCALES`] (`0` = Off).
-    pub dlss5_scale: usize,
-    /// DLSS 5 Neural Rendering sync mode (`false` = Async, `true` = Sync/Linear).
-    pub dlss5_sync: bool,
-    /// DLSS 5 Neural Rendering network preset (`0` = Default, `1` = Large, `2` = Small/Fast).
-    pub dlss5_preset: usize,
-    /// DLSS 5 Neural Rendering style (`0` = Default, `1` = Natural, `2` = Cinematic).
-    pub dlss5_style: usize,
-    /// DLSS 5 Neural Rendering detail strength index into [`DLSS5_STRENGTHS`].
-    pub dlss5_strength: usize,
-    /// DLSS 5 Neural Rendering follow scene motion vectors in async mode.
-    pub dlss5_follow_motion: bool,
-    /// DLSS 5 runtime folder (`dlss5nr_runtime.dll` + `nvngx_dlssnr.dll`).
-    pub dlss5_dir: String,
     /// `NAME=value` settings with `;` between them, over all others.
     pub extra: String,
 }
 
-pub(super) const DLSS5_SCALES: [(&str, &str); 6] = [
-    ("0", "Off"),
-    ("0.25", "25% (Ultra Fast)"),
-    ("0.35", "35% (Fast)"),
-    ("0.5", "50% (Balanced)"),
-    ("0.75", "75% (Quality)"),
-    ("1.0", "100% (Native)"),
-];
-pub(super) const DLSS5_MODES: [&str; 2] = ["Async (Low Cost)", "Sync (Zero Lag)"];
-pub(super) const DLSS5_PRESETS: [(&str, &str); 3] = [
-    ("0", "Default"),
-    ("1", "Large (Higher Quality)"),
-    ("2", "Small (Fastest)"),
-];
-pub(super) const DLSS5_STYLES: [(&str, &str); 3] = [
-    ("0", "Default"),
-    ("1", "Natural"),
-    ("2", "Cinematic"),
-];
-pub(super) const DLSS5_STRENGTHS: [(&str, &str); 7] = [
-    ("0.25", "0.25 (Subtle)"),
-    ("0.50", "0.50 (Light)"),
-    ("0.75", "0.75 (Medium)"),
-    ("1.00", "1.00 (Default)"),
-    ("1.25", "1.25 (Enhanced)"),
-    ("1.50", "1.50 (Strong)"),
-    ("2.00", "2.00 (Max)"),
-];
 
 pub(super) const PROFILES: [(&str, &str); 7] = [
     ("off", "Game's own upscaler"),
@@ -308,13 +266,6 @@ impl Default for Choices {
             skip_intro: false,
             prepare: false,
             save_profile: String::new(),
-            dlss5_scale: 0,
-            dlss5_sync: false,
-            dlss5_preset: 0,
-            dlss5_style: 0,
-            dlss5_strength: 3, // 1.00 (Default)
-            dlss5_follow_motion: true,
-            dlss5_dir: String::new(),
             extra: String::new(),
         }
     }
@@ -475,47 +426,6 @@ impl Choices {
         if let Some(cap) = menu.get("frame_interval_ms").filter(|v| v.parse::<f64>().is_ok()) {
             c.cap = cap.clone();
         }
-        c.dlss5_dir = own.get("dlss5_dir").cloned().unwrap_or_default();
-        if let Some(v) = menu.get("dlss5_scale").or_else(|| own.get("dlss5_scale")) {
-            let fv = v.parse::<f32>().unwrap_or(0.0);
-            c.dlss5_scale = DLSS5_SCALES
-                .iter()
-                .enumerate()
-                .min_by(|(_, (a, _)), (_, (b, _))| {
-                    let da = (a.parse::<f32>().unwrap_or(0.0) - fv).abs();
-                    let db = (b.parse::<f32>().unwrap_or(0.0) - fv).abs();
-                    da.total_cmp(&db)
-                })
-                .map_or(0, |(i, _)| i);
-        }
-        if let Some(v) = menu.get("dlss5_mode").or_else(|| own.get("dlss5_mode")) {
-            c.dlss5_sync = matches!(v.trim().to_ascii_lowercase().as_str(), "sync" | "linear" | "1");
-        }
-        if let Some(v) = menu.get("dlss5_preset").or_else(|| own.get("dlss5_preset"))
-            && let Ok(p) = v.trim().parse::<usize>()
-        {
-            c.dlss5_preset = p.min(DLSS5_PRESETS.len() - 1);
-        }
-        if let Some(v) = menu.get("dlss5_style").or_else(|| own.get("dlss5_style"))
-            && let Ok(st) = v.trim().parse::<usize>()
-        {
-            c.dlss5_style = st.min(DLSS5_STYLES.len() - 1);
-        }
-        if let Some(v) = menu.get("dlss5_strength").or_else(|| own.get("dlss5_strength")) {
-            let fv = v.parse::<f32>().unwrap_or(1.0);
-            c.dlss5_strength = DLSS5_STRENGTHS
-                .iter()
-                .enumerate()
-                .min_by(|(_, (a, _)), (_, (b, _))| {
-                    let da = (a.parse::<f32>().unwrap_or(1.0) - fv).abs();
-                    let db = (b.parse::<f32>().unwrap_or(1.0) - fv).abs();
-                    da.total_cmp(&db)
-                })
-                .map_or(3, |(i, _)| i);
-        }
-        if let Some(v) = menu.get("dlss5_follow_motion").or_else(|| own.get("dlss5_follow_motion")) {
-            c.dlss5_follow_motion = v.trim() != "0";
-        }
         c
     }
 
@@ -528,11 +438,6 @@ impl Choices {
             _ => "0".to_owned(),
         };
         let threads = THREAD_PROFILES.get(self.threads).map_or("auto", |(k, _)| *k);
-        let dlss5_scale = DLSS5_SCALES.get(self.dlss5_scale).map_or("0", |(k, _)| *k);
-        let dlss5_mode = if self.dlss5_sync { "sync" } else { "async" };
-        let dlss5_preset = DLSS5_PRESETS.get(self.dlss5_preset).map_or("0", |(k, _)| *k);
-        let dlss5_style = DLSS5_STYLES.get(self.dlss5_style).map_or("0", |(k, _)| *k);
-        let dlss5_strength = DLSS5_STRENGTHS.get(self.dlss5_strength).map_or("1.00", |(k, _)| *k);
         let all = [
             ("exe", self.exe.as_str()),
             ("dlss", bit(self.dlss)),
@@ -556,13 +461,6 @@ impl Choices {
             ("skip_intro", bit(self.skip_intro)),
             ("prepare", bit(self.prepare)),
             ("save_profile", self.save_profile.as_str()),
-            ("dlss5_scale", dlss5_scale),
-            ("dlss5_mode", dlss5_mode),
-            ("dlss5_preset", dlss5_preset),
-            ("dlss5_style", dlss5_style),
-            ("dlss5_strength", dlss5_strength),
-            ("dlss5_follow_motion", bit(self.dlss5_follow_motion)),
-            ("dlss5_dir", self.dlss5_dir.as_str()),
             ("extra", self.extra.as_str()),
         ];
         all.iter().map(|(k, v)| format!("{k}={}\n", v.replace(['\r', '\n'], " "))).collect()
@@ -573,13 +471,7 @@ impl Choices {
         let mut text = with_line(old, "fsr_profile", PROFILES[self.fsr].0);
         text = with_line(&text, "fsr_version", if self.fsr4 { "4" } else { "3" });
         text = with_line(&text, "fsr_framegen", if self.framegen { "1" } else { "0" });
-        text = with_line(&text, "frame_interval_ms", &self.cap);
-        text = with_line(&text, "dlss5_scale", DLSS5_SCALES.get(self.dlss5_scale).map_or("0", |(k, _)| *k));
-        text = with_line(&text, "dlss5_mode", if self.dlss5_sync { "sync" } else { "async" });
-        text = with_line(&text, "dlss5_preset", DLSS5_PRESETS.get(self.dlss5_preset).map_or("0", |(k, _)| *k));
-        text = with_line(&text, "dlss5_style", DLSS5_STYLES.get(self.dlss5_style).map_or("0", |(k, _)| *k));
-        text = with_line(&text, "dlss5_strength", DLSS5_STRENGTHS.get(self.dlss5_strength).map_or("1.00", |(k, _)| *k));
-        with_line(&text, "dlss5_follow_motion", if self.dlss5_follow_motion { "1" } else { "0" })
+        with_line(&text, "frame_interval_ms", &self.cap)
     }
 
     /// The settings of a run (as `play.ps1` sets them for the same choices).
@@ -678,22 +570,17 @@ impl Choices {
         if self.series_s && (eff_w, eff_h) != self.chosen_output() {
             set("VICTORY_OUTPUT", "1920x1080");
         }
-        // DLSS 5 Neural Rendering (only Neural Rendering; Super Resolution & Frame Gen use AMD FSR).
-        if self.dlss5_scale > 0 {
-            let sc = DLSS5_SCALES.get(self.dlss5_scale).map_or("0.5", |(k, _)| *k);
-            set("VICTORY_DLSS5", sc);
-            set("VICTORY_DLSS5_MODE", if self.dlss5_sync { "sync" } else { "async" });
-            set("VICTORY_DLSS5_PRESET", DLSS5_PRESETS.get(self.dlss5_preset).map_or("0", |(k, _)| *k));
-            set("VICTORY_DLSS5_STYLE", DLSS5_STYLES.get(self.dlss5_style).map_or("0", |(k, _)| *k));
-            set("VICTORY_DLSS5_STRENGTH", DLSS5_STRENGTHS.get(self.dlss5_strength).map_or("1.00", |(k, _)| *k));
-            set("VICTORY_DLSS5_FOLLOW_MOTION", if self.dlss5_follow_motion { "1" } else { "0" });
-        } else {
-            set("VICTORY_DLSS5", "0");
+        for (k, v) in extra(&self.extra) {
+            // The title's quality levels typed in change those levels only:
+            // the rest of a list already set (PC quality's lower volumetrics,
+            // water, decals) stays. Replacing it put them back at the
+            // console's highest.
+            let v = match out.get(&k) {
+                Some(have) if k == "VICTORY_TITLE_QUALITY" => merge_levels(have, &v),
+                _ => v,
+            };
+            out.insert(k, v);
         }
-        if !self.dlss5_dir.trim().is_empty() {
-            set("VICTORY_DLSS5_DIR", self.dlss5_dir.trim());
-        }
-        out.extend(extra(&self.extra));
         out
     }
 
@@ -702,13 +589,69 @@ impl Choices {
     }
 }
 
+/// `name=level` lists (`VICTORY_TITLE_QUALITY`) joined: `over`'s levels win,
+/// `base`'s others stay, in `base`'s order then `over`'s new names.
+fn merge_levels(base: &str, over: &str) -> String {
+    let pairs = |s: &str| -> Vec<(String, String)> {
+        s.split(',')
+            .filter_map(|p| p.split_once('='))
+            .map(|(k, v)| (k.trim().to_owned(), v.trim().to_owned()))
+            .filter(|(k, _)| !k.is_empty())
+            .collect()
+    };
+    let mut levels = pairs(base);
+    for (k, v) in pairs(over) {
+        match levels.iter_mut().find(|(have, _)| have.eq_ignore_ascii_case(&k)) {
+            Some(slot) => slot.1 = v,
+            None => levels.push((k, v)),
+        }
+    }
+    levels.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(",")
+}
+
 /// The settings typed in: `VICTORY_` names only, the rest is left out.
+/// Settings are split by `;` or a new line, and also where a blank is
+/// followed by another `VICTORY_NAME=` (several typed on one line); one pair
+/// of quotes around a value is taken off.
 pub(super) fn extra(text: &str) -> BTreeMap<String, String> {
     text.split([';', '\n'])
+        .flat_map(one_line_settings)
         .filter_map(|part| part.split_once('='))
-        .map(|(k, v)| (k.trim().to_uppercase(), v.trim().to_owned()))
+        .map(|(k, v)| (k.trim().to_uppercase(), unquoted(v.trim()).to_owned()))
         .filter(|(k, _)| k.strip_prefix("VICTORY_").is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')))
         .collect()
+}
+
+/// `part` cut before each blank-led `VICTORY_NAME=` after its start, so that
+/// `VICTORY_A=1 VICTORY_B=2` is two settings; a value with blanks in it (a
+/// path) stays whole unless a setting name follows a blank inside it.
+fn one_line_settings(part: &str) -> Vec<&str> {
+    let starts_setting = |rest: &str| {
+        let Some((name, _)) = rest.split_once('=') else { return false };
+        name.get(..8).is_some_and(|p| p.eq_ignore_ascii_case("VICTORY_"))
+            && name.len() > 8
+            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    };
+    let mut cuts = vec![0];
+    let mut prev_blank = false;
+    for (i, c) in part.char_indices() {
+        if prev_blank && !c.is_whitespace() && i > 0 && starts_setting(&part[i..]) {
+            cuts.push(i);
+        }
+        prev_blank = c.is_whitespace();
+    }
+    cuts.push(part.len());
+    cuts.windows(2).map(|w| &part[w[0]..w[1]]).collect()
+}
+
+/// `value` without one pair of matching quotes around it.
+fn unquoted(value: &str) -> &str {
+    for q in ['"', '\''] {
+        if let Some(inner) = value.strip_prefix(q).and_then(|v| v.strip_suffix(q)) {
+            return inner;
+        }
+    }
+    value
 }
 
 #[cfg(test)]
@@ -741,6 +684,8 @@ mod tests {
         .collect();
         ours.insert((DRED.into(), "light".into()));
         ours.insert((DRED.into(), "faults".into()));
+        ours.insert(("VICTORY_DUALSENSE".into(), "1".into()));
+        ours.insert(("VICTORY_DUALSHOCK".into(), "1".into()));
         assert_eq!(ours, script());
     }
 
@@ -773,13 +718,6 @@ mod tests {
             skip_intro: true,
             prepare: true,
             save_profile: "Testing".into(),
-            dlss5_scale: 3,
-            dlss5_sync: true,
-            dlss5_preset: 2,
-            dlss5_style: 1,
-            dlss5_strength: 4,
-            dlss5_follow_motion: false,
-            dlss5_dir: r"D:\game\dlss5nr".into(),
             extra: "VICTORY_A=1; VICTORY_B=2=3".into(),
         };
         let menu = c.menu("cheats=1\nfsr_profile=quality\n");
@@ -927,5 +865,33 @@ mod tests {
         assert_eq!(s["VICTORY_RELAY"], "1");
         assert!(s.keys().all(|k| k.starts_with("VICTORY_")));
         assert_eq!(extra(&typed.extra).len(), 1);
+        // Quality levels typed in change only the levels they name.
+        let typed = Choices { extra: "VICTORY_TITLE_QUALITY=directionalShadowQuality=1,localShadowQuality=0,hairQuality=1".into(), ..Choices::default() };
+        assert_eq!(
+            typed.settings(false)["VICTORY_TITLE_QUALITY"],
+            "directionalShadowQuality=1,localShadowQuality=0,volumetricsQuality=2,volumetricsRaymarchQuality=0,waterQuality=2,decalQuality=1,computeScratchQuality=1,hairQuality=1"
+        );
+        let stock = Choices { pc_quality: false, extra: "VICTORY_TITLE_QUALITY=localShadowQuality=0".into(), ..Choices::default() };
+        assert_eq!(stock.settings(false)["VICTORY_TITLE_QUALITY"], "localShadowQuality=0");
+    }
+
+    #[test]
+    fn several_settings_on_one_line_and_quoted_values() {
+        // Typed on one line with a blank between them (issue #7): both are
+        // read, and the quotes around the path are taken off.
+        let s = extra(r#"VICTORY_DLSSG=3 VICTORY_DLSSG_DIR="D:\Games\dlss5nr""#);
+        assert_eq!(s["VICTORY_DLSSG"], "3");
+        assert_eq!(s["VICTORY_DLSSG_DIR"], r"D:\Games\dlss5nr");
+        // A value with blanks stays whole, and one in quotes keeps its blanks.
+        let s = extra(r"VICTORY_DLSSG_DIR=D:\My Games\dlss5nr; victory_x='a b'");
+        assert_eq!(s["VICTORY_DLSSG_DIR"], r"D:\My Games\dlss5nr");
+        assert_eq!(s["VICTORY_X"], "a b");
+        // Lone or mismatched quotes are left as typed.
+        let s = extra("VICTORY_A=\"x\nVICTORY_B=\"y'");
+        assert_eq!((s["VICTORY_A"].as_str(), s["VICTORY_B"].as_str()), ("\"x", "\"y'"));
+        // A blank before something that is not a setting name does not cut.
+        let s = extra("VICTORY_A=1 2 VICTORY_ B=3");
+        assert_eq!(s["VICTORY_A"], "1 2 VICTORY_ B=3");
+        assert_eq!(s.len(), 1);
     }
 }

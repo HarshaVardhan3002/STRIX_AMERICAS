@@ -365,11 +365,6 @@ fn parse_asked(variable: Option<&str>, saved: Option<&str>) -> bool {
 pub fn asked() -> bool {
     static ASKED: OnceLock<bool> = OnceLock::new();
     *ASKED.get_or_init(|| {
-        // DLSS frame generation (`VICTORY_DLSSG`) takes its place: one of the two.
-        if crate::dlssg::multi() > 0 {
-            tracing::info!("FidelityFX frame generation is off: DLSS frame generation (VICTORY_DLSSG) is asked for");
-            return false;
-        }
         crate::dlss::fg_requested()
             || parse_asked(
                 std::env::var("VICTORY_FSR_FRAMEGEN").ok().as_deref(),
@@ -661,10 +656,6 @@ static PREPARE_ID: AtomicU64 = AtomicU64::new(0);
 /// at, a pass was put with another frame's picture (motion of one frame over
 /// the pixels of another), or two had one number.
 pub(crate) fn submitted_prepare(id: u64) {
-    // DLSS frame generation's captures are numbered on the same lists.
-    if crate::dlssg::submitted(id) {
-        return;
-    }
     PREPARED_FOR.store(id, Relaxed);
     PREPARES.fetch_add(1, Relaxed);
 }

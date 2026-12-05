@@ -7632,6 +7632,19 @@ pub(crate) fn peek(address: u64, len: u64) -> Option<Arc<Shadow>> {
     buffers_read().range(..=(address, usize::MAX)).rev().take(64).find(|(_, e)| e.end >= end).and_then(|(_, e)| e.shadow.clone())
 }
 
+/// The title buffer [`peek`] looks in for `[address, address + len)`: its
+/// first byte, its bytes, and whether it is title memory in place now
+/// (`crate::inplace::copied_into`).
+pub(crate) fn buffer_at(address: u64, len: u64) -> Option<(u64, u64, bool)> {
+    let end = address.checked_add(len.max(1))?;
+    buffers_read()
+        .range(..=(address, usize::MAX))
+        .rev()
+        .take(64)
+        .find(|(_, e)| e.end >= end)
+        .map(|(k, e)| (k.0, e.end - k.0, e.shadow.as_ref().is_some_and(|s| s.place.is_some())))
+}
+
 /// [`find`], with `f` given the copy instead of a new reference to it: on a
 /// translating thread, a copy it holds ([`HELD`]) is lent without touching
 /// the count every thread shares.

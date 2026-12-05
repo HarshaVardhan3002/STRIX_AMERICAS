@@ -173,7 +173,7 @@ impl Shader {
     pub(crate) fn translated(&self) -> Option<&Translated> {
         self.translated
             .get_or_init(|| {
-                let done = {
+                let mut done = {
                     let _translation = crate::timeline::span("pipeline: translate a shader");
                     translate(&self.container, self.mask)
                 };
@@ -188,6 +188,11 @@ impl Shader {
                     if let Ok(t) = &done {
                         let _ = std::fs::write(dir.join(format!("{stem}.dxil")), &t.host.dxil);
                     }
+                }
+                // Our own code in place of the translation's, its bindings the translation's
+                // (`VICTORY_SHADER_REPLACE`); after the save, which keeps the translator's output.
+                if let Ok(t) = &mut done {
+                    crate::shader_replace::apply(&self.hash, self.stage, &mut t.host);
                 }
                 if let Ok(t) = &done {
                     KEPT[2].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -909,7 +914,7 @@ pub mod known;
 #[cfg(windows)]
 mod library;
 #[cfg(windows)]
-mod make;
+pub(crate) mod make;
 #[cfg(windows)]
 pub(crate) mod samplers;
 

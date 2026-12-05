@@ -299,7 +299,10 @@ void mean(uint3 gtid : SV_GroupThreadID) {
     float a = max(dot(now, LUMA), 1e-5), b = max(dot(was.rgb, LUMA), 1e-5);
     float eff_jump = in_room && jump > 0.0 ? max(jump, 12.0) : jump;
     bool jumped = eff_jump > 0.0 && max(a / b, b / a) > eff_jump;
-    float share = robust && a > b ? 1.0 - pow(1.0 - follow, 0.25) : follow;
+    // Brighter or darker, the mean follows as fast: a slow fall kept the
+    // light of a bright place on a dark one for seconds while the title's
+    // exposure rose for the dark (a white flash on going from light to dark).
+    float share = robust ? 1.0 - pow(1.0 - follow, 0.25) : follow;
     float age = was.a > 0.0 && !jumped ? was.a + dt : 0.001;
     float3 slow = was.a > 0.0 ? lerp(was.rgb, now, jumped ? 1.0 : share) : now;
     cells[CELLS] = float4(slow, age);
@@ -323,7 +326,7 @@ void mean(uint3 gtid : SV_GroupThreadID) {
         float bi = max(prev_il, 1e-5);
         bool init_int = prev_il <= 1e-6;
         bool cut_int = !init_int && max(ai / bi, bi / ai) > 16.0;
-        float tau = ai > bi ? 0.45 : 2.0;
+        float tau = ai > bi ? 0.45 : 0.3;
         float alpha_i = (init_int || cut_int) ? 1.0 : saturate(1.0 - exp(-step_dt / tau));
         slow_int = lerp(prev_im.rgb, now_int, alpha_i);
         float wtau = frame_portal > prev_im.a ? 0.35 : 12.0;

@@ -43,6 +43,9 @@ const BAD_PACKET: HRESULT = 0x8AC8_1008_u32 as i32;
 
 /// Processing kinds; only plain decoding is implemented.
 const DECODE_OPUS: u32 = 1;
+/// Decoded then rate-converted, and float PCM rate-converted ([super::apu_convert]).
+const DECODE_CONVERT_OPUS: u32 = 2;
+const CONVERT_PCM: u32 = 3;
 
 const ACTIVATE: u32 = 1;
 const DEACTIVATE: u32 = 2;
@@ -325,9 +328,23 @@ pub extern "system" fn XApuConnect(
     {
         return E_INVALIDARG;
     }
+    if matches!(input.process, DECODE_CONVERT_OPUS | CONVERT_PCM) {
+        // Rate conversion (a phone call's voice): `apu_convert`, which owns
+        // the connection; later calls with its handle go there too.
+        let hr = super::apu_convert::XApuConnect(
+            (input as *const ConnectInput).cast(),
+            output.cast(),
+            handle.cast(),
+        );
+        if hr == S_OK {
+            // SAFETY: just written by `apu_convert`.
+            let made = unsafe { *handle } as usize;
+            converting().lock().unwrap_or_else(|e| e.into_inner()).insert(made);
+            tracing::info!(process = input.process, "audio decoder: rate-converting connection");
+        }
+        return hr;
+    }
     if input.process != DECODE_OPUS {
-        // shortcut: rate conversion (decode-convert, PCM convert) is not
-        // implemented; add a resampler if a title connects for it.
         tracing::warn!(
             process = input.process,
             "audio decoder: processing kind not implemented"
@@ -393,9 +410,23 @@ pub extern "system" fn XApuConnect(
     S_OK
 }
 
+/// The handles `apu_convert` made ([`XApuConnect`] for a converting kind).
+fn converting() -> &'static Mutex<std::collections::HashSet<usize>> {
+    static SET: OnceLock<Mutex<std::collections::HashSet<usize>>> = OnceLock::new();
+    SET.get_or_init(Default::default)
+}
+
+/// `handle` is a connection of `apu_convert`'s.
+fn is_converting(handle: *mut Connection) -> bool {
+    converting().lock().unwrap_or_else(|e| e.into_inner()).contains(&(handle as usize))
+}
+
 pub extern "system" fn XApuDisconnect(handle: *mut Connection) -> HRESULT {
     if handle.is_null() {
         return E_INVALIDARG;
+    }
+    if converting().lock().unwrap_or_else(|e| e.into_inner()).remove(&(handle as usize)) {
+        return super::apu_convert::XApuDisconnect(handle.cast());
     }
     // SAFETY: made by `XApuConnect`; disconnected once.
     let connection = unsafe { Box::from_raw(handle) };
@@ -428,6 +459,9 @@ pub extern "system" fn XApuEnqueueCommand(
 ) -> HRESULT {
     if handle.is_null() || command.is_null() {
         return E_INVALIDARG;
+    }
+    if is_converting(handle) {
+        return super::apu_convert::XApuEnqueueCommand(handle.cast(), command.cast(), total);
     }
     // SAFETY: a connection from `XApuConnect`; every command starts with an id.
     let (connection, id) = unsafe { (&*handle, command.read_unaligned()) };
@@ -556,6 +590,9 @@ pub extern "system" fn XApuDequeueResult(handle: *mut Connection, out: *mut ApuR
     if handle.is_null() || out.is_null() {
         return E_INVALIDARG;
     }
+    if is_converting(handle) {
+        return super::apu_convert::XApuDequeueResult(handle.cast(), out.cast());
+    }
     // SAFETY: a connection from `XApuConnect`.
     let mut state = lock(unsafe { &*handle });
     // Results go in command order: the oldest one, once it has run.
@@ -577,6 +614,9 @@ pub extern "system" fn XApuDequeueResult(handle: *mut Connection, out: *mut ApuR
 pub extern "system" fn XApuGetResultCount(handle: *mut Connection, total: *mut u32) -> u32 {
     if handle.is_null() {
         return 0;
+    }
+    if is_converting(handle) {
+        return super::apu_convert::XApuGetResultCount(handle.cast(), total);
     }
     // SAFETY: a connection from `XApuConnect`.
     let state = lock(unsafe { &*handle });
@@ -605,7 +645,22 @@ pub(crate) fn module() -> HleModule {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use opus_pure::{Application, OpusEncoder};
+
+    #[test]
+    fn rate_conversion_connects_through_apu_convert() {
+        let input = ConnectInput { process: CONVERT_PCM, streams: 1, commands_per_stream: 1, memory: 0x1000, frames_per_output: 256, options: 0 };
+        let mut output = ConnectOutput { memory: std::ptr::null_mut(), result_event: std::ptr::null_mut() };
+        let mut handle: *mut Connection = std::ptr::null_mut();
+        assert_eq!(XApuConnect(&input, &mut output, &mut handle), S_OK);
+        assert!(!handle.is_null() && !output.memory.is_null());
+        assert!(is_converting(handle));
+        assert_eq!(XApuGetResultCount(handle, std::ptr::null_mut()), 0);
+        assert_eq!(XApuDisconnect(handle), S_OK);
+        assert!(!is_converting(handle));
+        // A size a converter does not give out is refused, as before.
+        let bad = ConnectInput { frames_per_output: 300, ..input };
+        assert_eq!(XApuConnect(&bad, &mut output, &mut handle), E_INVALIDARG);
+    }    use opus_pure::{Application, OpusEncoder};
 
     fn id(kind: u32, stream: u32) -> CommandId {
         CommandId {

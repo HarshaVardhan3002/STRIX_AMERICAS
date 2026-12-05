@@ -144,7 +144,15 @@ const INVENTORY_WALK: usize = 0x2eb_7360;
 const COPY_16_BYTES: usize = 0x8d_04c0;
 /// An item entry's count (`i64`).
 const ENTRY_COUNT: usize = 0x18;
-const CASH_AREAS: [u32; 2] = [0x96f2_de61, 0x545a_a73a];
+/// `0x96f2de61`: BuckMe / bank account (top HUD icon, verified at `0x142ecae5b` & `0x140b7ca10`).
+const AREA_BUCKME: u32 = 0x96f2_de61;
+/// `0x545aa73a`: physical Wallet Cash on person (middle HUD icon, used by ATMs & shops at `0x142b02f25`).
+const AREA_WALLET: u32 = 0x545a_a73a;
+/// Secondary pocket/bag cash areas summed with `AREA_WALLET` (`0x142ecae94`, `0x140b7c966`).
+const AREA_WALLET_ALL: [u32; 3] = [AREA_WALLET, 0x0606_76cb, 0x3cc9_bcdc];
+/// `0xa1768710`: Stash / safe (bottom HUD icon, verified at `0x142ecaeb0` & `0x140b7c9ca`).
+const AREA_STASH: u32 = 0xa176_8710;
+const CASH_AREAS: [u32; 2] = [AREA_BUCKME, AREA_WALLET];
 const GRANT_REWARD: usize = 0x1bd_fa40;
 const REWARD_REQUEST: usize = 0x670_ed20;
 const REWARD_REASON: u32 = 0x43b7_248b;
@@ -153,7 +161,100 @@ const NO_TRANSACTION: usize = 0xab3_cd80;
 const CASH_TARGET: i64 = 100_000;
 const CASH_MAX_GRANTS: i64 = 20;
 
-/// Periodic tick interval for active toggle cheats (God mode, Never wanted, Vehicle god mode).
+// Jason & Lucia's relationship (verified in 0x142851bd0..0x1428535c8; seen in
+// game: `+0x194` 0..=3 is the couple page's "Running on Empty (1/4)", "Not So
+// Hot (2/4)", "Crazy in Love (3/4)", "Hot Together (4/4)"; its tuning lookups
+// use `joaat("relationship")` = 0xab1347a3). It also keeps each character's
+// record in a table (`+0x148` buckets, `+0x150`): 0x1710-byte buckets of 16
+// control bytes and 16 slots of 0x170, each slot a key (`joaat("jason")`,
+// `joaat("lucia")`) then the record; the float at slot `+0x14c` is that
+// character's Criminal Profile (+90 Professional, -25 Hardened, -60 Violent,
+// -88 Psycho, as the pause menu showed them).
+/// `[+0xa94b7a8]`: the relationship manager.
+const RELATIONSHIP_MGR: usize = 0xa94_b7a8;
+/// The character records' table: bucket count (low 28 bits) and buckets.
+const REL_BUCKETS: usize = 0x148;
+const REL_TABLE: usize = 0x150;
+const REL_BUCKET_BYTES: usize = 0x1710;
+const REL_SLOT_BYTES: usize = 0x170;
+/// A character's Criminal Profile (`f32`), from the slot's start.
+const REL_PROFILE: usize = 0x14c;
+const KEY_JASON: u32 = 0x257e_5bac;
+const KEY_LUCIA: u32 = 0x2fe5_af54;
+/// `+0x2851bd0(score: i32, reason: u32)`: sets score (`+0x17c`), clears
+/// Jason/Lucia contribs (`+0x180..+0x188`), and dispatches the profile-changed event.
+const RELATIONSHIP_SET_SCORE: usize = 0x285_1bd0;
+/// `+0x2853590(tier: i32)`: sets current tier (`+0x194`: 0=Professional, 1=Hardened, 2=Violent, 3=Psycho).
+const RELATIONSHIP_SET_TIER: usize = 0x285_3590;
+/// `+0x2851ce0(hash: u32) -> i32`: looks up a tier's score threshold from manager metadata.
+const RELATIONSHIP_THRESHOLD: usize = 0x285_1ce0;
+/// `+0x2852000()`: sets the permanent Irredeemable lock (`+0x191 = 1`) and dispatches its event.
+const RELATIONSHIP_LOCK: usize = 0x285_2000;
+/// `+0x2851f70()`: resets Criminal Profile to Professional (0) and dispatches the clean-reset event.
+const RELATIONSHIP_RESET: usize = 0x285_1f70;
+/// `+0x2852360(action_hash, reason_hash)`: raises (`0x39465b8f`) or lowers (`0x97452f44`) Criminal Profile.
+const RELATIONSHIP_ACTION: usize = 0x285_2360;
+const CP_SCORE: usize = 0x17c;
+const CP_MAX_SCORE: usize = 0x188;
+const CP_MIN_SCORE: usize = 0x18c;
+const CP_LOCK_CLEAN: usize = 0x190;
+const CP_LOCK_IRREDEEMABLE: usize = 0x191;
+const CP_TIER: usize = 0x194;
+const CP_HASH_PROFESSIONAL: u32 = 0x2948_de57;
+const CP_HASH_HARDENED: u32 = 0x8d39_a637;
+const CP_HASH_VIOLENT: u32 = 0x7b63_028a;
+const CP_HASH_PSYCHO: u32 = 0xf1ac_ef1c;
+
+// Physical Level (`CPedAttributeComponent`, attr_id 30..=33) & Fitness (`CStatsMgr`)
+/// `+0x08641a0(entity_id) -> CPedAttributeComponent*`.
+const PED_ATTR_COMPONENT: usize = 0x086_41a0;
+/// `+0x105c540(attr: *mut CAttribute, points: i32)`: clamps points to `[min_rank, max_rank]`,
+/// recalculates `base_rank` (`+0x18`), and notifies HUD / modifiers / Focus.
+const ATTR_SET_POINTS: usize = 0x105_c540;
+/// `[+0x0a922f98]`: `CStatsMgr*`.
+const STATS_MGR: usize = 0x0a92_2f98;
+/// `+0x196f680(mgr_plus_8, stat_id_ptr) -> i32`: reads an integer stat from `CStatsMgr`.
+const STAT_GET_INT: usize = 0x196_f680;
+/// `+0x1bdcd40(stat_id_ptr, value) -> u8`: loads `[STATS_MGR]` and tail-calls `STAT_SET_INT`.
+const STAT_SET_WRAPPER: usize = 0x1bd_cd40;
+/// `+0x3311610(mgr, stat_id_ptr, value, flags) -> u8`: writes an integer stat to `CStatsMgr`.
+const STAT_SET_INT: usize = 0x331_1610;
+const ATTR_SLOTS_OFFSET: usize = 0x30;
+const PHYSICAL_ATTR_IDS: [u32; 4] = [30, 31, 32, 33];
+const FITNESS_BASE_HASH: u32 = 0x29bf_0dee;
+const FITNESS_OWNER_JASON: u32 = 0x2535_0e5c;
+const FITNESS_OWNER_LUCIA: u32 = 0xb363_4b85;
+/// `[MUSCLE, CARDIO, FOCUS, WEIGHT]` JOAAT hashes (verified at `0x1410d5f8d..0x1410d604b`).
+const FITNESS_STAT_HASHES: [u32; 4] = [0xba36_579a, 0x151f_a137, 0xe391_e9e5, 0x9c0e_774c];
+
+// Infinite Ammo (`CPedWeaponManager` -> ammo inventory master flag)
+/// `+0x4da6540(entity_id) -> CPedWeaponManager*`.
+const PED_WEAPON_MGR: usize = 0x4da_6540;
+/// `+0x4510500`: `SET_PED_INFINITE_AMMO` script native (byte-checked for offsets
+/// `+0x10b8` ammo inventory pointer and `+0x10` bit 0 master infinite-ammo flag).
+const SET_INF_AMMO_NATIVE: usize = 0x451_0500;
+const WEAPON_MGR_AMMO_INV: usize = 0x10b8;
+const AMMO_INV_FLAGS: usize = 0x10;
+
+// Hard Aim Lock-On (`CPlayerPedTargeting::GetLockOnMode`)
+/// `+0x0f1b0f0(this: *const CTargetingParams) -> i32`: returns lock-on mode (`1` = Wide/Full Hard Lock, `2` = Free Aim).
+const GET_LOCKON_MODE: usize = 0x0f1_b0f0;
+/// `+0x0f1b110(this) -> *const CTargetingParams`: resolves active targeting params (override or local `+0x0c`).
+const LOCKON_PARAMS: usize = 0x0f1_b110;
+
+// One-Shot Kill & One-Shot Incapacitate (`CPedDamageCalculator::CalculateDamage`)
+/// `+0x161dad0(calc, response)`: outer `CPedDamageCalculator::CalculateDamage` wrapper.
+const CALCULATE_DAMAGE: usize = 0x161_dad0;
+/// `+0x26d22a0(...)`: inner `CPedDamageCalculator::CalculateDamage` implementation.
+const CALCULATE_DAMAGE_INNER: usize = 0x26d_22a0;
+/// `+0x167ee90(entity_id: u32) -> CEntity*`: resolves attacker entity from `[calc + 0x64]`.
+const RESOLVE_DAMAGE_ENTITY: usize = 0x167_ee90;
+/// `+0x18d8b00(ped: *const CPed) -> f32`: returns ped's incapacitation health threshold (`max([hc+0x54], 1.0)`).
+const PED_INCAP_THRESHOLD: usize = 0x18d_8b00;
+/// `+0x1fc7960(ped: *mut CPed, on: u8)`: puts a ped into the incapacitated state.
+const SET_PED_INCAPACITATED: usize = 0x1fc_7960;
+
+/// Periodic tick interval for active toggle cheats (God mode, Never wanted, Vehicle god mode, Infinite ammo).
 const TICK_EVERY: Duration = Duration::from_millis(250);
 /// Sentinel closure ticket for the periodic tick.
 const TICK_SENTINEL: u32 = 0xffff_fffe;
@@ -177,7 +278,7 @@ struct Check {
     hex: &'static str,
 }
 
-const CHECKS: [Check; 67] = [
+const CHECKS: [Check; 86] = [
     // Task queue & closure helpers
     Check {
         what: "task queue",
@@ -451,6 +552,106 @@ const CHECKS: [Check; 67] = [
         at: 0x1ce_8d10,
         hex: "4157415641554154565755534881ec98010000c5f829b42480010000488d05eddbec084889cf4d89ce4c89c689d548898424880000008b591889d9e870641e018b1085d274244889f1c5f828b424800100004881c4980100005b5d5f5e415c415d415e415fe986ce1c01488b0d77f4ec0889dae8789862fe4885c00f84f80600",
     },
+    // Criminal Profile
+    Check {
+        what: "relationship set score",
+        at: RELATIONSHIP_SET_SCORE,
+        hex: "41565657534881ecd800000089c8488b0dc39b0f084885c90f849500000080b990010000000f858800000080b99101000000757f448b818c01000085d2bea5b1",
+    },
+    Check {
+        what: "relationship set tier",
+        at: RELATIONSHIP_SET_TIER,
+        hex: "488b0511820f084885c0742b80b89001000000752280b891010000007519398894010000741189889401000048c7808001000000000000c3",
+    },
+    Check {
+        what: "relationship threshold",
+        at: RELATIONSHIP_THRESHOLD,
+        hex: "5657534883ec30488b05ba9a0f084885c00f84e1000000488b80400100004885c00f84d1000000448b80880000004585",
+    },
+    Check {
+        what: "relationship irredeemable",
+        at: RELATIONSHIP_LOCK,
+        hex: "56574881ecd8000000488b0d98970f084885c97446c6819101000001488b3535d63208e8c888ffff488d7c242831d241",
+    },
+    Check {
+        what: "relationship reset clean",
+        at: RELATIONSHIP_RESET,
+        hex: "56574881ecd8000000488b0d28980f084885c9746231c0c681900100000148c7817c0100000000000089818401000089",
+    },
+    Check {
+        what: "relationship action",
+        at: RELATIONSHIP_ACTION,
+        hex: "4157415641554154565755534881ece800000089cf488b0d2c940f084885c90f847602000031db80b9900100000089d60f852902000080b991010000000f851c",
+    },
+    // Physical Level & Fitness
+    Check {
+        what: "ped attribute component",
+        at: PED_ATTR_COMPONENT,
+        hex: "89c82500003e003d00000600752381e1ffff01000faf0d11ad350a488b0516ad350a83c1080fb70448483dffff0000750331c0c3488b0d0dad350a480faf818800000048038180000000c3",
+    },
+    Check {
+        what: "attribute set points",
+        at: ATTR_SET_POINTS,
+        hex: "564883ec204c8b4910448b4128448b59204d8b49104489c0c1f81fc4c278f2c0450fb751104d8b490841ffca4439d0410f4dc24539c3450f4cc331f64585db41",
+    },
+    Check {
+        what: "stat get int",
+        at: STAT_GET_INT,
+        hex: "4883ec38448b4208488d44242844894008488b124889104889c2e8a14033ff904883c438c3",
+    },
+    Check {
+        what: "stat set wrapper",
+        at: STAT_SET_WRAPPER,
+        hex: "4189d04889ca488b0d4b62d40841b901000000e9b8487301",
+    },
+    Check {
+        what: "stat set int",
+        at: STAT_SET_INT,
+        hex: "4156565755534881ec800000004c89cb4489c54889d74889cee842bebc0184c07463488d4424404c8d442460488d0d6d",
+    },
+    // Infinite Ammo
+    Check {
+        what: "ped weapon manager",
+        at: PED_WEAPON_MGR,
+        hex: "89c82500003e003d00000600753a81e1ffff01000faf0d7189e105488b057689e10583c1330fb70448483dffff00007417488b0d7089e105480faf813803000048038130030000c331c0c3",
+    },
+    Check {
+        what: "infinite ammo flag",
+        at: SET_INF_AMMO_NATIVE,
+        hex: "534883ec2089d3e824fef9fb4885c0742c8b889c000000e8246089004885c0741c488b80b81000004885c074108b481030cb0fb6d383e20131ca8950104883c4205bc3",
+    },
+    // Hard Aim Lock-On
+    Check {
+        what: "lock-on mode",
+        at: GET_LOCKON_MODE,
+        hex: "4883ec28e8170000008b40184883c428c3",
+    },
+    Check {
+        what: "lock-on params",
+        at: LOCKON_PARAMS,
+        hex: "807954014889c874054883c00cc34889c1e96a34e501",
+    },
+    // One-Shot Kill & One-Shot Incapacitate
+    Check {
+        what: "calculate damage",
+        at: CALCULATE_DAMAGE,
+        hex: "56574883ec48f6415801754a8b41644889cf4889d689c1e8a4130600c5fa104740c5f8284f30488b5720488d4f184c8d47104989f1c5fa11442440c5f8114c243048894c24284c894424204889f94989c0e87a470b01904883c4485f5ec3",
+    },
+    Check {
+        what: "resolve damage entity",
+        at: RESOLVE_DAMAGE_ENTITY,
+        hex: "81f9ffff01007438488b15797a530989c825ffff01004c8b4228458b0480c462",
+    },
+    Check {
+        what: "ped incap threshold",
+        at: PED_INCAP_THRESHOLD,
+        hex: "4883ec2831d2e835c426ffc5fa1040544883c428e9371cc4ff",
+    },
+    Check {
+        what: "set ped incapacitated",
+        at: SET_PED_INCAPACITATED,
+        hex: "41565657534883ec488b999c0000004889ce89d789d9e8c51c08034084ff74604885c07417488b4820ba040000004883",
+    },
 ];
 
 /// The checks every cheat needs (the queue and the player).
@@ -505,7 +706,28 @@ fn needs(cheat: Cheat) -> &'static [&'static str] {
         ],
         Cheat::RemoveClothing { .. } => &["clothing remove item", "clothing remove outfit"],
         Cheat::Teleport { .. } | Cheat::SpeedBoost(_) | Cheat::Fly(_) => &["player world pos", "entity set matrix"],
-        Cheat::SetCash(_) => &["player inventory", "cash count", "cash item", "cash walk", "cash entry"],
+        Cheat::SetCash(_) | Cheat::SetBuckMe(_) => &["player inventory", "cash count", "cash item", "cash walk", "cash entry"],
+        Cheat::SetRelationship(_) => &[
+            "relationship set score",
+            "relationship set tier",
+            "relationship threshold",
+            "relationship irredeemable",
+            "relationship reset clean",
+            "relationship action",
+        ],
+        // (Data only: the manager's pointer, as its setters read it.)
+        Cheat::SetCharacterProfile { .. } => &["relationship set score"],
+        Cheat::SetPhysicalLevel { .. } => &["ped attribute component", "attribute set points"],
+        Cheat::SetFitnessStat { .. } => &["stat get int", "stat set wrapper", "stat set int", "ped gender component"],
+        Cheat::InfiniteAmmo(_) => &["ped weapon manager", "infinite ammo flag"],
+        Cheat::AimAssist(_) => &["lock-on mode", "lock-on params"],
+        Cheat::OneShotMode(_) => &[
+            "calculate damage",
+            "resolve damage entity",
+            "health component",
+            "ped incap threshold",
+            "set ped incapacitated",
+        ],
         Cheat::ResetTestState(_) => &[
             "heal cheat",
             "heal guard",
@@ -953,6 +1175,11 @@ fn take_stashed(ticket: u32) -> Option<Cheat> {
 static GOD: AtomicBool = AtomicBool::new(false);
 static NEVER_WANTED: AtomicBool = AtomicBool::new(false);
 static VEH_GOD: AtomicBool = AtomicBool::new(false);
+static INF_AMMO: AtomicBool = AtomicBool::new(false);
+static AIM_ASSIST: AtomicBool = AtomicBool::new(false);
+static ONE_SHOT_MODE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+static LOCKON_HOOKED: AtomicBool = AtomicBool::new(false);
+static DAMAGE_HOOKED: AtomicBool = AtomicBool::new(false);
 static TICK_LAST: AtomicU64 = AtomicU64::new(0);
 static GOD_REFILLS: AtomicU64 = AtomicU64::new(0);
 static GOD_LOGGED: AtomicU64 = AtomicU64::new(0);
@@ -964,7 +1191,12 @@ static LAST_CATALOG_CHECK_MS: AtomicU64 = AtomicU64::new(0);
 static LAST_PED_MODEL_HASH: AtomicU64 = AtomicU64::new(0);
 
 fn any_ticking() -> bool {
-    GOD.load(Relaxed) || NEVER_WANTED.load(Relaxed) || VEH_GOD.load(Relaxed) || !CATALOGS_LOADED.load(Relaxed)
+    GOD.load(Relaxed)
+        || NEVER_WANTED.load(Relaxed)
+        || VEH_GOD.load(Relaxed)
+        || INF_AMMO.load(Relaxed)
+        || !CATALOGS_LOADED.load(Relaxed)
+        || feed::cheats_enabled()
 }
 
 fn sync_ticking() {
@@ -1096,6 +1328,26 @@ fn point(on_update: bool) {
         }
         if VEH_GOD.swap(false, Relaxed) {
             feed::set_vehicle_god_mode(false);
+            turned_off = true;
+        }
+        if INF_AMMO.swap(false, Relaxed) {
+            feed::set_infinite_ammo(false);
+            let base = BASE.load(Relaxed);
+            if base != 0
+                && let Some(allowed) = ALLOWED.get()
+                && is_allowed(allowed, Cheat::InfiniteAmmo(false)).is_ok()
+                && let Some(ped) = peek(base + PLAYER_PED, 8).filter(|&p| p != 0)
+            {
+                let _ = set_infinite_ammo_flag(base, ped as usize, false);
+            }
+            turned_off = true;
+        }
+        if AIM_ASSIST.swap(false, Relaxed) {
+            feed::set_aim_assist(false);
+            turned_off = true;
+        }
+        if ONE_SHOT_MODE.swap(0, Relaxed) != 0 {
+            feed::set_one_shot_mode(0);
             turned_off = true;
         }
         if turned_off {
@@ -1253,9 +1505,14 @@ fn apply(base: usize, cheat: Cheat) -> Result<String, String> {
             | Cheat::GodMode(false)
             | Cheat::NeverWanted(false)
             | Cheat::VehicleGodMode(false)
+            | Cheat::InfiniteAmmo(false)
+            | Cheat::AimAssist(_)
+            | Cheat::OneShotMode(_)
             | Cheat::RefreshCatalogs
             | Cheat::SpeedBoost(_)
             | Cheat::Fly(_)
+            | Cheat::SetRelationship(_)
+            | Cheat::SetCharacterProfile { .. }
     );
     if ped == 0 && needs_ped {
         return Err("No player in the world yet (the game's player pointer is empty).".to_owned());
@@ -1388,9 +1645,408 @@ fn apply(base: usize, cheat: Cheat) -> Result<String, String> {
                 "Fly mode off.".to_owned()
             })
         }
-        Cheat::SetCash(dollars) => set_cash(base, dollars),
+        Cheat::SetCash(dollars) => set_area_cash(base, "Cash", &AREA_WALLET_ALL, dollars),
+        Cheat::SetBuckMe(dollars) => set_area_cash(base, "BuckMe", &[AREA_BUCKME], dollars),
         Cheat::ResetTestState(dollars) => reset_test_state(base, dollars),
+        Cheat::SetRelationship(tier) => set_relationship(base, tier),
+        Cheat::SetCharacterProfile { who, score } => set_character_profile(base, who, score),
+        Cheat::SetPhysicalLevel { slot, level } => set_physical_level(base, ped, slot, level),
+        Cheat::SetFitnessStat { owner, stat, value } => set_fitness_stat(base, ped, owner, stat, value),
+        Cheat::InfiniteAmmo(on) => {
+            if on {
+                set_infinite_ammo_flag(base, ped, true)?;
+                INF_AMMO.store(true, Relaxed);
+                feed::set_infinite_ammo(true);
+                sync_ticking();
+                Ok("Infinite ammo enabled.".to_owned())
+            } else {
+                INF_AMMO.store(false, Relaxed);
+                feed::set_infinite_ammo(false);
+                sync_ticking();
+                if ped != 0 {
+                    let _ = set_infinite_ammo_flag(base, ped, false);
+                }
+                Ok("Infinite ammo disabled.".to_owned())
+            }
+        }
+        Cheat::AimAssist(on) => {
+            if on && !LOCKON_HOOKED.load(Relaxed) {
+                install_abs_jump(base + GET_LOCKON_MODE, lockon_mode_hook as *const () as usize, 17)?;
+                LOCKON_HOOKED.store(true, Relaxed);
+            }
+            AIM_ASSIST.store(on, Relaxed);
+            feed::set_aim_assist(on);
+            Ok(if on {
+                "Hard aim lock-on enabled (LT auto-locks onto targets).".to_owned()
+            } else {
+                "Hard aim lock-on disabled.".to_owned()
+            })
+        }
+        Cheat::OneShotMode(mode) => {
+            if mode > 2 {
+                return Err(format!("Unknown one-shot mode: {mode}."));
+            }
+            if mode != 0 && !DAMAGE_HOOKED.load(Relaxed) {
+                install_abs_jump(base + CALCULATE_DAMAGE, damage_calc_hook as *const () as usize, 14)?;
+                DAMAGE_HOOKED.store(true, Relaxed);
+            }
+            ONE_SHOT_MODE.store(mode, Relaxed);
+            feed::set_one_shot_mode(mode);
+            Ok(match mode {
+                1 => "1-shot kill enabled for player shots.".to_owned(),
+                2 => "1-shot incapacitate enabled for player shots.".to_owned(),
+                _ => "One-shot mode disabled.".to_owned(),
+            })
+        }
     }
+}
+
+/// The slot of the character record keyed `key` in the relationship
+/// manager's table, if there is one.
+fn character_slot(mgr: usize, key: u32) -> Option<usize> {
+    let buckets = (peek(mgr + REL_BUCKETS, 4)? as u32 & 0x0fff_ffff) as usize;
+    let table = peek(mgr + REL_TABLE, 8)? as usize;
+    if table == 0 || buckets > 64 {
+        return None;
+    }
+    for b in 0..buckets {
+        let bucket = table + b * REL_BUCKET_BYTES;
+        let control = read(bucket, 16)?;
+        for (i, &c) in control.iter().enumerate() {
+            let slot = bucket + 0x10 + i * REL_SLOT_BYTES;
+            if c & 0x80 == 0 && peek(slot, 4).map(|k| k as u32) == Some(key) {
+                return Some(slot);
+            }
+        }
+    }
+    None
+}
+
+/// Jason's and Lucia's Criminal Profile scores.
+fn read_character_profiles(base: usize) -> [Option<f32>; 2] {
+    let Some(mgr) = peek(base + RELATIONSHIP_MGR, 8).filter(|m| *m != 0).map(|m| m as usize) else { return [None, None] };
+    [KEY_JASON, KEY_LUCIA].map(|key| {
+        character_slot(mgr, key)
+            .and_then(|slot| peek(slot + REL_PROFILE, 4))
+            .map(|v| f32::from_bits(v as u32))
+            .filter(|v| v.is_finite())
+    })
+}
+
+/// Sets Jason's (`who` 1) or Lucia's (2) Criminal Profile score
+/// (`-100..=100`); the pause menu shows it the next time it is opened.
+fn set_character_profile(base: usize, who: u8, score: i8) -> Result<String, String> {
+    let (name, key) = match who {
+        1 => ("Jason", KEY_JASON),
+        2 => ("Lucia", KEY_LUCIA),
+        _ => return Err(format!("Unknown character {who}.")),
+    };
+    let mgr = peek(base + RELATIONSHIP_MGR, 8).filter(|m| *m != 0).ok_or("The relationship manager is not ready yet.")? as usize;
+    let slot = character_slot(mgr, key).ok_or_else(|| format!("{name}'s record is not loaded yet."))?;
+    let before = peek(slot + REL_PROFILE, 4).map(|v| f32::from_bits(v as u32));
+    let score = f32::from(score.clamp(-100, 100));
+    // SAFETY: the slot the table walk found (its key read back as `key`); the
+    // profile is the `f32` the pause menu shows.
+    unsafe { ((slot + REL_PROFILE) as *mut f32).write_unaligned(score) };
+    feed::publish_character_profiles(read_character_profiles(base));
+    let was = before.map_or("?".to_owned(), |b| format!("{} ({b:.0})", feed::criminal_profile_label(b)));
+    Ok(format!(
+        "{name}'s criminal profile {was} -> {} ({score:.0}); reopen the pause menu to see it.",
+        feed::criminal_profile_label(score)
+    ))
+}
+
+/// Reads Jason & Lucia's relationship from the manager (`[+0xa94b7a8]`).
+fn read_relationship(base: usize) -> Option<feed::RelationshipState> {
+    let mgr = peek(base + RELATIONSHIP_MGR, 8)? as usize;
+    if mgr == 0 {
+        return None;
+    }
+    let score = peek(mgr + CP_SCORE, 4)? as i32;
+    let tier = (peek(mgr + CP_TIER, 4)? as i32).clamp(0, 3) as u8;
+    let irredeemable = peek(mgr + CP_LOCK_IRREDEEMABLE, 1)? != 0;
+    Some(feed::RelationshipState { tier, score, irredeemable })
+}
+
+fn refresh_relationship(base: usize) {
+    if let Some(allowed) = ALLOWED.get()
+        && is_allowed(allowed, Cheat::SetRelationship(0)).is_ok()
+    {
+        feed::publish_relationship(read_relationship(base));
+        feed::publish_character_profiles(read_character_profiles(base));
+    }
+}
+
+/// Sets Jason & Lucia's relationship to level `0..=3` (1/4 to 4/4), or one
+/// level down (`10`) / up (`11`), through the game's own setters (they send
+/// its change events), after clearing the story's caps and locks on it.
+fn set_relationship(base: usize, req: u8) -> Result<String, String> {
+    let mgr = peek(base + RELATIONSHIP_MGR, 8).unwrap_or(0) as usize;
+    if mgr == 0 {
+        return Err("The relationship manager is not ready yet.".to_owned());
+    }
+    let before = read_relationship(base);
+    let cur = before.map_or(0, |s| s.effective_tier());
+    let tier = match req {
+        0..=3 => req,
+        10 => cur.saturating_sub(1),
+        11 => (cur + 1).min(3),
+        _ => return Err(format!("Unknown relationship level: {req}.")),
+    };
+    // SAFETY: `mgr` is the live manager (its pointer's users byte-checked in
+    // `CHECKS`); on the game's update. The locks (`+0x190`, `+0x191`) and the
+    // story's lowest and highest score (`+0x18c`, `+0x188`) would hold the
+    // level where the story put it.
+    unsafe {
+        *((mgr + CP_LOCK_CLEAN) as *mut u8) = 0;
+        *((mgr + CP_LOCK_IRREDEEMABLE) as *mut u8) = 0;
+        *((mgr + CP_MIN_SCORE) as *mut i32) = 0;
+        let most = (mgr + CP_MAX_SCORE) as *mut i32;
+        if most.read() < 100 {
+            most.write(100);
+        }
+    }
+    type Threshold = unsafe extern "system" fn(u32) -> i32;
+    type SetTier = unsafe extern "system" fn(i32);
+    type SetScore = unsafe extern "system" fn(i32, u32);
+    let lookup = |hash: u32, fallback: i32| -> i32 {
+        // SAFETY: `RELATIONSHIP_THRESHOLD` is byte-verified at load.
+        let v = unsafe { game::<Threshold>(base, RELATIONSHIP_THRESHOLD)(hash) };
+        if (0..=100).contains(&v) && (hash == CP_HASH_PROFESSIONAL || v > 0) { v } else { fallback }
+    };
+    // (The level's lowest score: the four thresholds the game tunes.)
+    let score = match tier {
+        0 => lookup(CP_HASH_PROFESSIONAL, 0),
+        1 => lookup(CP_HASH_HARDENED, 30),
+        2 => lookup(CP_HASH_VIOLENT, 60),
+        _ => lookup(CP_HASH_PSYCHO, 85),
+    };
+    // SAFETY: byte-verified setters, on the game's update.
+    unsafe {
+        game::<SetTier>(base, RELATIONSHIP_SET_TIER)(i32::from(tier));
+        game::<SetScore>(base, RELATIONSHIP_SET_SCORE)(score, 0);
+    }
+    let after = read_relationship(base);
+    feed::publish_relationship(after);
+    let level = |s: feed::RelationshipState| format!("{} ({}/4, score {})", s.label(), s.effective_tier() + 1, s.score);
+    Ok(match (before, after) {
+        (Some(was), Some(now)) => format!("Relationship {} -> {}; reopen the pause menu to see it.", level(was), level(now)),
+        (_, Some(now)) => format!("Relationship set to {}.", level(now)),
+        _ => format!("Relationship set to {} ({}/4).", feed::relationship_label(tier), tier + 1),
+    })
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct StatId {
+    base: u32,
+    stat: u32,
+    owner: u32,
+}
+
+fn fitness_owner_for_ped(base: usize, ped: usize) -> (&'static str, u32) {
+    if ped != 0 && current_ped_is_female(base, ped) == Some(true) {
+        ("Lucia", FITNESS_OWNER_LUCIA)
+    } else {
+        ("Jason", FITNESS_OWNER_JASON)
+    }
+}
+
+fn read_fitness_stat(base: usize, stat_hash: u32, owner: u32) -> Option<i32> {
+    let mgr = peek(base + STATS_MGR, 8)? as usize;
+    if mgr == 0 {
+        return None;
+    }
+    let id = StatId { base: FITNESS_BASE_HASH, stat: stat_hash, owner };
+    type StatGetInt = unsafe extern "system" fn(usize, *const StatId) -> i32;
+    // SAFETY: `STAT_GET_INT` is byte-verified at load and `mgr` is non-null.
+    Some(unsafe { game::<StatGetInt>(base, STAT_GET_INT)(mgr + 8, &id) })
+}
+
+fn physical_attr_name(base: usize, slot: u8, name_hash: u32, can_localize: bool) -> String {
+    if can_localize && let Some(loc) = localized_string(base, name_hash) {
+        return loc;
+    }
+    match slot {
+        0 => "Physical #1".to_owned(),
+        1 => "Physical #2".to_owned(),
+        2 => "Physical #3".to_owned(),
+        _ => "Focus".to_owned(),
+    }
+}
+
+fn read_physical_state(base: usize, ped: usize) -> Option<feed::PhysicalState> {
+    if ped == 0 {
+        return None;
+    }
+    let allowed = ALLOWED.get()?;
+    let attrs_ok = is_allowed(allowed, Cheat::SetPhysicalLevel { slot: 0, level: 0 }).is_ok();
+    let stats_ok = is_allowed(allowed, Cheat::SetFitnessStat { owner: 0, stat: 0, value: 0 }).is_ok();
+    let can_localize = is_allowed(allowed, Cheat::RefreshCatalogs).is_ok();
+    if !attrs_ok && !stats_ok {
+        return None;
+    }
+
+    let (char_name, active_owner) = if stats_ok {
+        fitness_owner_for_ped(base, ped)
+    } else {
+        ("Player", FITNESS_OWNER_JASON)
+    };
+    let mut state = feed::PhysicalState {
+        character: char_name.to_owned(),
+        attrs: Vec::with_capacity(4),
+        fitness: [None; 4],
+        fitness_jason: [None; 4],
+        fitness_lucia: [None; 4],
+    };
+
+    if attrs_ok
+        && let Some(entity_id) = peek(ped + ENTITY_ID, 4)
+    {
+        // SAFETY: `PED_ATTR_COMPONENT` is byte-verified at load.
+        let comp = unsafe { game::<EntityToComponent>(base, PED_ATTR_COMPONENT)(entity_id as u32) };
+        if comp != 0 {
+            for (slot_idx, &attr_id) in PHYSICAL_ATTR_IDS.iter().enumerate() {
+                let slot_off = ATTR_SLOTS_OFFSET + (attr_id as usize) * 8;
+                let Some(attr) = peek(comp + slot_off, 8).filter(|&p| p != 0) else { continue };
+                let attr = attr as usize;
+                let Some(meta) = peek(attr + 0x10, 8).filter(|&p| p != 0) else { continue };
+                let meta = meta as usize;
+                let name_hash = peek(meta + 0x08, 4).unwrap_or(0) as u32;
+                let base_rank = peek(attr + 0x18, 4).unwrap_or(0) as i32;
+                let bonus_rank = peek(attr + 0x1c, 4).unwrap_or(0) as i32;
+                let min_rank = peek(attr + 0x20, 4).unwrap_or(0) as i32;
+                let max_rank = peek(attr + 0x28, 4).unwrap_or(0) as i32;
+                let points = peek(attr + 0x2c, 4).unwrap_or(0) as i32;
+                state.attrs.push(feed::PhysicalAttrEntry {
+                    slot: slot_idx as u8,
+                    attr_id,
+                    name: physical_attr_name(base, slot_idx as u8, name_hash, can_localize),
+                    rank: base_rank.saturating_add(bonus_rank),
+                    base_rank,
+                    min_rank,
+                    max_rank,
+                    points,
+                });
+            }
+        }
+    }
+
+    if stats_ok {
+        for (i, &hash) in FITNESS_STAT_HASHES.iter().enumerate() {
+            state.fitness_jason[i] = read_fitness_stat(base, hash, FITNESS_OWNER_JASON);
+            state.fitness_lucia[i] = read_fitness_stat(base, hash, FITNESS_OWNER_LUCIA);
+            state.fitness[i] = if active_owner == FITNESS_OWNER_LUCIA {
+                state.fitness_lucia[i]
+            } else {
+                state.fitness_jason[i]
+            };
+        }
+    }
+
+    Some(state)
+}
+
+fn refresh_physical_state(base: usize, ped: usize) {
+    if let Some(state) = read_physical_state(base, ped) {
+        feed::publish_physical_state(state);
+    }
+}
+
+fn set_physical_level(base: usize, ped: usize, slot: u8, level: u8) -> Result<String, String> {
+    let entity_id = peek(ped + ENTITY_ID, 4).ok_or("the player cannot be read")? as u32;
+    // SAFETY: `PED_ATTR_COMPONENT` is byte-verified at load.
+    let comp = unsafe { game::<EntityToComponent>(base, PED_ATTR_COMPONENT)(entity_id) };
+    if comp == 0 {
+        return Err("Player attribute component is not ready yet.".to_owned());
+    }
+    let slots: &[u8] = if slot == u8::MAX {
+        &[0, 1, 2, 3]
+    } else if slot < 4 {
+        std::slice::from_ref(&slot)
+    } else {
+        return Err(format!("Unknown physical attribute slot: {slot}."));
+    };
+
+    type SetPoints = unsafe extern "system" fn(usize, i32);
+    let can_localize = ALLOWED.get().is_some_and(|a| is_allowed(a, Cheat::RefreshCatalogs).is_ok());
+    let mut updated = Vec::new();
+
+    for &s in slots {
+        let attr_id = PHYSICAL_ATTR_IDS[s as usize];
+        let slot_off = ATTR_SLOTS_OFFSET + (attr_id as usize) * 8;
+        let Some(attr) = peek(comp + slot_off, 8).filter(|&p| p != 0).map(|p| p as usize) else {
+            continue;
+        };
+        let Some(meta) = peek(attr + 0x10, 8).filter(|&p| p != 0).map(|p| p as usize) else {
+            continue;
+        };
+        let Some(rank_table) = peek(meta + 0x10, 8).filter(|&p| p != 0).map(|p| p as usize) else {
+            continue;
+        };
+        let count = peek(rank_table + 0x10, 2).unwrap_or(0) as usize;
+        let pts_arr = peek(rank_table + 0x08, 8).unwrap_or(0) as usize;
+        if count == 0 || pts_arr == 0 {
+            continue;
+        }
+        let min_rank = peek(attr + 0x20, 4).unwrap_or(0) as i32;
+        let max_rank = peek(attr + 0x28, 4).unwrap_or(0) as i32;
+        let target_rank = if level == u8::MAX {
+            max_rank
+        } else {
+            (level as i32).clamp(min_rank, max_rank)
+        };
+        let idx = target_rank.clamp(0, count.saturating_sub(1) as i32) as usize;
+        let Some(target_pts) = peek(pts_arr + idx * 4, 4).map(|v| v as i32) else {
+            continue;
+        };
+        let name_hash = peek(meta + 0x08, 4).unwrap_or(0) as u32;
+        let name = physical_attr_name(base, s, name_hash, can_localize);
+
+        // SAFETY: `ATTR_SET_POINTS` is byte-verified at load and runs on the game's update phase.
+        unsafe { game::<SetPoints>(base, ATTR_SET_POINTS)(attr, target_pts) };
+        let new_rank = peek(attr + 0x18, 4).unwrap_or(target_rank as u64) as i32;
+        updated.push(format!("{name} Lv {new_rank}/{max_rank}"));
+    }
+
+    refresh_physical_state(base, ped);
+    if updated.is_empty() {
+        return Err("No physical attributes were active on the player ped.".to_owned());
+    }
+    Ok(format!("Physical level: {}.", updated.join(", ")))
+}
+
+fn set_fitness_stat(base: usize, ped: usize, owner_sel: u8, stat: u8, value: i32) -> Result<String, String> {
+    if stat as usize >= FITNESS_STAT_HASHES.len() {
+        return Err(format!("Unknown fitness stat index: {stat}."));
+    }
+    let mgr = peek(base + STATS_MGR, 8).unwrap_or(0) as usize;
+    if mgr == 0 {
+        return Err("Stats manager is not ready yet.".to_owned());
+    }
+    let (char_name, owner) = match owner_sel {
+        1 => ("Jason", FITNESS_OWNER_JASON),
+        2 => ("Lucia", FITNESS_OWNER_LUCIA),
+        _ => fitness_owner_for_ped(base, ped),
+    };
+    let hash = FITNESS_STAT_HASHES[stat as usize];
+    let before = read_fitness_stat(base, hash, owner);
+    let id = StatId { base: FITNESS_BASE_HASH, stat: hash, owner };
+
+    type StatSet = unsafe extern "system" fn(*const StatId, i32) -> u8;
+    // SAFETY: `STAT_SET_WRAPPER` and `STAT_SET_INT` are byte-verified at load.
+    let ok = unsafe { game::<StatSet>(base, STAT_SET_WRAPPER)(&id, value) };
+    let after = read_fitness_stat(base, hash, owner);
+    refresh_physical_state(base, ped);
+
+    let label = feed::fitness_stat_label(stat);
+    if ok == 0 && after != Some(value) {
+        return Err(format!("The game refused to set {char_name}'s {label} stat to {value}."));
+    }
+    Ok(match (before, after) {
+        (Some(was), Some(now)) => format!("{char_name} {label}: {was} -> {now}."),
+        (_, Some(now)) => format!("{char_name} {label} set to {now}."),
+        _ => format!("{char_name} {label} set to {value}."),
+    })
 }
 
 /// The state a test begins from: health full, no wanted level, the current
@@ -1411,7 +2067,7 @@ fn reset_test_state(base: usize, dollars: i64) -> Result<String, String> {
             Err(why) => said.push(format!("repair: {why}")),
         }
     }
-    match set_cash(base, dollars) {
+    match set_area_cash(base, "BuckMe", &[AREA_BUCKME], dollars) {
         Ok(text) => said.push(text),
         Err(why) => said.push(format!("cash: {why}")),
     }
@@ -1477,12 +2133,13 @@ fn cash_entries(base: usize, record: usize, area: u32) -> Vec<usize> {
     found.entries
 }
 
-/// The player's cash set to exactly `dollars`: the difference put into (or
-/// taken from) the cash entries the game's own count adds up; with none yet,
-/// a reward grant makes one first.
-fn set_cash(base: usize, target: i64) -> Result<String, String> {
+/// Sets a specific currency account (`areas`, e.g. Wallet Cash `0x545aa73a` or
+/// BuckMe `0x96f2de61`) to exactly `target` dollars without clobbering the
+/// other account. If no inventory entry exists in that account yet, grants a
+/// matching reward package first so the game creates the entry.
+fn set_area_cash(base: usize, label: &str, areas: &[u32], target: i64) -> Result<String, String> {
     if !(0..=2_000_000_000).contains(&target) {
-        return Err("Cash from $0 to $2,000,000,000.".to_owned());
+        return Err(format!("{label} from $0 to $2,000,000,000."));
     }
     type Inventory = unsafe extern "system" fn() -> usize;
     type InventoryId = unsafe extern "system" fn(usize) -> u32;
@@ -1494,62 +2151,311 @@ fn set_cash(base: usize, target: i64) -> Result<String, String> {
     }
     let id_fn = peek(inventory, 8).and_then(|vtable| peek(vtable as usize + 8, 8)).filter(|f| *f != 0).ok_or("Inventory unreadable.")?;
     let inventory_id = unsafe { std::mem::transmute::<usize, InventoryId>(id_fn as usize)(inventory) };
-    let cash = || CASH_AREAS.iter().map(|area| unsafe { game::<CashIn>(base, CASH_IN)(inventory_id, *area) }).sum::<i64>();
+    let count_of = |list: &[u32]| list.iter().map(|area| unsafe { game::<CashIn>(base, CASH_IN)(inventory_id, *area) }).sum::<i64>();
     let manager = peek(base + INVENTORY_MANAGER, 8).filter(|m| *m != 0).ok_or("No inventory manager.")? as usize;
     let record = unsafe { game::<Record>(base, INVENTORY_RECORD)(manager, inventory_id) };
     if record == 0 {
         return Err("The player's inventory has no record.".to_owned());
     }
-    let entries = |base: usize| -> Vec<usize> { CASH_AREAS.iter().flat_map(|&a| cash_entries(base, record, a)).collect() };
-    let before = cash();
-    let mut found = entries(base);
+    let entries_of = |base: usize| -> Vec<usize> {
+        let mut out = Vec::new();
+        for &a in areas {
+            for e in cash_entries(base, record, a) {
+                if !out.contains(&e) {
+                    out.push(e);
+                }
+            }
+        }
+        out
+    };
+    let before = count_of(areas);
+    let mut found = entries_of(base);
     if found.is_empty() && target > 0 {
-        // No cash entry yet: the game's grant makes one.
-        add_cash(base)?;
-        found = entries(base);
+        // No entry in this account yet: ask the game to grant a cash package
+        // targeting this area so the inventory allocates the entry cleanly.
+        let _ = grant_cash_in_area(base, areas[0]);
+        found = entries_of(base);
     }
     if found.is_empty() {
-        return if target == 0 && before == 0 { Ok("Cash $0.".to_owned()) } else { Err("No cash entry in the inventory.".to_owned()) };
+        let wallet_now = count_of(&AREA_WALLET_ALL);
+        let buckme_now = count_of(&[AREA_BUCKME]);
+        feed::publish_cash(Some(wallet_now));
+        feed::publish_buckme(Some(buckme_now));
+        return if target == 0 && before == 0 {
+            Ok(format!("{label} $0."))
+        } else {
+            Err(format!("No {label} entry in the inventory yet (try earning/depositing $1 once)."))
+        };
     }
-    let mut left = target - cash();
+    // Put the entire target amount into the primary entry and zero any extra
+    // entries in this same account so the account total matches `target`.
     for (i, &entry) in found.iter().enumerate() {
+        let want = if i == 0 { target } else { 0 };
         let now = peek(entry + ENTRY_COUNT, 8).ok_or("A cash entry is unreadable.")? as i64;
-        // The rest goes into the first entry; later ones only give up theirs.
-        let new = if i == 0 { now + left } else { now };
-        let new = new.max(0);
-        left -= new - now;
-        if new != now {
-            // SAFETY: the entry the game's own lookup gave; its count is the
-            // `i64` its count adds up.
-            unsafe { ((entry + ENTRY_COUNT) as *mut i64).write_unaligned(new) };
-        }
-        if left == 0 {
-            break;
+        if want != now {
+            // SAFETY: `entry` came from the game's own container lookup; `+0x18`
+            // is the `i64` count read by `CASH_COUNT_CALLBACK`.
+            unsafe { ((entry + ENTRY_COUNT) as *mut i64).write_unaligned(want) };
         }
     }
-    // What is still to take (the first entry went to 0): from the others.
-    if left < 0 {
-        for &entry in found.iter().skip(1) {
-            let now = peek(entry + ENTRY_COUNT, 8).unwrap_or(0) as i64;
-            let new = (now + left).max(0);
-            left -= new - now;
-            unsafe { ((entry + ENTRY_COUNT) as *mut i64).write_unaligned(new) };
-            if left == 0 {
-                break;
+    let after = count_of(areas);
+    let wallet_now = count_of(&AREA_WALLET_ALL);
+    let buckme_now = count_of(&[AREA_BUCKME]);
+    let stash_now = count_of(&[AREA_STASH]);
+    feed::publish_cash(Some(wallet_now));
+    feed::publish_buckme(Some(buckme_now));
+    if after == target {
+        Ok(format!(
+            "{label} {} -> {} (Cash {}, BuckMe {}, Stash {}).",
+            dollars(before),
+            dollars(after),
+            dollars(wallet_now),
+            dollars(buckme_now),
+            dollars(stash_now),
+        ))
+    } else {
+        Err(format!("{label} {} -> {} (asked {}).", dollars(before), dollars(after), dollars(target)))
+    }
+}
+
+/// Grants one cash reward package preferring `prefer_area` so the game creates
+/// an inventory entry for that currency account.
+fn grant_cash_in_area(base: usize, prefer_area: u32) -> Result<(), String> {
+    type Inventory = unsafe extern "system" fn() -> usize;
+    type Grant = unsafe extern "system" fn(usize, *mut u32, *const RewardRequest, *mut u8);
+    let inventory = unsafe { game::<Inventory>(base, PLAYER_INVENTORY)() };
+    if inventory == 0 {
+        return Err("No inventory.".to_owned());
+    }
+    let pkgs = cash_packages(base);
+    let picked = pkgs
+        .iter()
+        .filter(|p| p.area == prefer_area)
+        .min_by_key(|p| (p.amount, p.id))
+        .or_else(|| pkgs.iter().min_by_key(|p| (p.amount, p.id)))
+        .copied()
+        .ok_or("No cash reward package.")?;
+    let request = RewardRequest {
+        vtable: base + REWARD_REQUEST,
+        zero: 0,
+        reason: REWARD_REASON,
+        flag: 0,
+        pad: [0; 3],
+        package: picked.id,
+        rest: [0; 9],
+    };
+    let mut transaction = 0u32;
+    let mut flags = 0u8;
+    unsafe { game::<Grant>(base, GRANT_REWARD)(inventory, &mut transaction, &request, &mut flags) };
+    Ok(())
+}
+
+/// Patches `target` with a 14-byte x86-64 absolute jump (`jmp [rip+0]; dq dest`),
+/// padding any remaining bytes up to `patch_len` with `0x90` NOPs.
+fn install_abs_jump(target: usize, dest: usize, patch_len: usize) -> Result<(), String> {
+    if !(14..=32).contains(&patch_len) {
+        return Err("Invalid hook patch length.".to_owned());
+    }
+    let mut patch = [0x90u8; 32];
+    patch[0..6].copy_from_slice(&[0xff, 0x25, 0x00, 0x00, 0x00, 0x00]);
+    patch[6..14].copy_from_slice(&(dest as u64).to_le_bytes());
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::System::Diagnostics::Debug::FlushInstructionCache;
+        use windows_sys::Win32::System::Memory::{PAGE_EXECUTE_READWRITE, VirtualProtect};
+        use windows_sys::Win32::System::Threading::GetCurrentProcess;
+        let mut old = 0u32;
+        // SAFETY: `target` was byte-verified in `CHECKS` before enabling this cheat.
+        unsafe {
+            if VirtualProtect(target as *const _, patch_len, PAGE_EXECUTE_READWRITE, &mut old) == 0 {
+                return Err("Could not make game code writable for hook.".to_owned());
+            }
+            std::ptr::copy_nonoverlapping(patch.as_ptr(), target as *mut u8, patch_len);
+            let _ = FlushInstructionCache(GetCurrentProcess(), target as *const _, patch_len);
+            let _ = VirtualProtect(target as *const _, patch_len, old, &mut old);
+        }
+        Ok(())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (target, patch);
+        Err("Hooks are only supported on Windows.".to_owned())
+    }
+}
+
+/// Replacement for `CPlayerPedTargeting::GetLockOnMode` (`+0x0f1b0f0`).
+/// Returns `1` (Wide / Full Hard Aim Lock-On) when `AIM_ASSIST` is on, or runs
+/// the exact original lookup (`[LOCKON_PARAMS(this) + 0x18]`) when off.
+extern "system" fn lockon_mode_hook(this: usize) -> i32 {
+    if AIM_ASSIST.load(Relaxed) {
+        return 1;
+    }
+    let base = BASE.load(Relaxed);
+    if base == 0 {
+        return 0;
+    }
+    type GetParams = unsafe extern "system" fn(usize) -> usize;
+    // SAFETY: `LOCKON_PARAMS` is byte-verified at load.
+    let params = unsafe { game::<GetParams>(base, LOCKON_PARAMS)(this) };
+    peek(params + 0x18, 4).unwrap_or(0) as i32
+}
+
+/// Replacement for `CPedDamageCalculator::CalculateDamage` (`+0x161dad0`).
+/// Applies 1-Shot Kill (`mode == 1`) or 1-Shot Incapacitate (`mode == 2`) for
+/// hits dealt by the active player ped to any other ped.
+extern "system" fn damage_calc_hook(calc: usize, response: usize) {
+    if calc == 0 || response == 0 {
+        return;
+    }
+    if peek(calc + 0x58, 1).unwrap_or(1) & 1 != 0 {
+        return;
+    }
+    let base = BASE.load(Relaxed);
+    if base == 0 {
+        return;
+    }
+    let attacker_id = peek(calc + 0x64, 4).unwrap_or(0) as u32;
+    type ResolveEntity = unsafe extern "system" fn(u32) -> usize;
+    // SAFETY: `RESOLVE_DAMAGE_ENTITY` is byte-verified at load.
+    let attacker = unsafe { game::<ResolveEntity>(base, RESOLVE_DAMAGE_ENTITY)(attacker_id) };
+    let victim = peek(calc + 0x20, 8).unwrap_or(0) as usize;
+    let mode = ONE_SHOT_MODE.load(Relaxed);
+    let player = peek(base + PLAYER_PED, 8).unwrap_or(0) as usize;
+    let player_shot = mode != 0 && player != 0 && attacker == player && victim != 0 && victim != player;
+
+    if player_shot && mode == 1 {
+        // SAFETY: `calc` is a live `CPedDamageCalculator` on the current hit.
+        unsafe {
+            ((calc + 0x40) as *mut f32).write(99_999.0);
+            ((calc + 0x70) as *mut f32).write(99_999.0);
+        }
+    }
+
+    let raw_dmg = f32::from_bits(peek(calc + 0x40, 4).unwrap_or(0) as u32);
+    let v0 = peek(calc + 0x30, 8).unwrap_or(0);
+    let v1 = peek(calc + 0x38, 8).unwrap_or(0);
+    type CalcInner = unsafe extern "system" fn(usize, usize, usize, usize, usize, usize, u64, u64, f32);
+    // SAFETY: `CALCULATE_DAMAGE` (and its call target `CALCULATE_DAMAGE_INNER`) are byte-verified at load.
+    unsafe {
+        game::<CalcInner>(base, CALCULATE_DAMAGE_INNER)(
+            calc,
+            victim,
+            attacker,
+            response,
+            calc + 0x10,
+            calc + 0x18,
+            v0,
+            v1,
+            raw_dmg,
+        );
+    }
+
+    if player_shot && mode == 1 {
+        // SAFETY: `response` is a live `CPedDamageResponseInfo`.
+        unsafe {
+            let flags = (response + 8) as *mut u8;
+            flags.write(flags.read() & !0x30);
+            let dmg_out = (response + 0x10) as *mut f32;
+            if dmg_out.read() < 99_999.0 {
+                dmg_out.write(99_999.0);
+            }
+        }
+    } else if player_shot && mode == 2
+        && let Some((cur_hp, _)) = health(base, victim)
+    {
+        type IncapThresh = unsafe extern "system" fn(usize) -> f32;
+        // SAFETY: `PED_INCAP_THRESHOLD` is byte-verified at load.
+        let thresh = unsafe { game::<IncapThresh>(base, PED_INCAP_THRESHOLD)(victim) };
+        if cur_hp > thresh {
+            let target_hp = (thresh * 0.5).clamp(1.0, (cur_hp - 1.0).max(1.0));
+            let dmg = (cur_hp - target_hp).max(0.0);
+            type SetIncap = unsafe extern "system" fn(usize, u8);
+            // SAFETY: `response` is live and `SET_PED_INCAPACITATED` is byte-verified at load.
+            unsafe {
+                ((response + 0x10) as *mut f32).write(dmg);
+                let flags = (response + 8) as *mut u8;
+                flags.write((flags.read() & !0x04) | 0x20);
+                game::<SetIncap>(base, SET_PED_INCAPACITATED)(victim, 1);
             }
         }
     }
-    let after = cash();
-    feed::publish_cash(Some(after));
-    if after == target {
-        Ok(format!("Cash {} -> {}.", dollars(before), dollars(after)))
-    } else {
-        Err(format!("Cash {} -> {} (asked {}).", dollars(before), dollars(after), dollars(target)))
+}
+
+/// Sets or clears bit 0 of the active ped's ammo inventory flags (`[wm + 0x10b8] + 0x10`),
+/// matching `SET_PED_INFINITE_AMMO` (`+0x4510500`).
+fn set_infinite_ammo_flag(base: usize, ped: usize, on: bool) -> Result<(), String> {
+    let id = peek(ped + ENTITY_ID, 4).ok_or("the player cannot be read")? as u32;
+    // SAFETY: `PED_WEAPON_MGR` is byte-verified at load.
+    let wm = unsafe { game::<EntityToComponent>(base, PED_WEAPON_MGR)(id) };
+    if wm == 0 {
+        return Err("No weapon manager on the player ped yet.".to_owned());
+    }
+    let inv = peek(wm + WEAPON_MGR_AMMO_INV, 8).unwrap_or(0) as usize;
+    if inv == 0 {
+        return Err("No ammo inventory on the player ped yet.".to_owned());
+    }
+    let flags = peek(inv + AMMO_INV_FLAGS, 4).ok_or("Cannot read ammo inventory flags.")? as u32;
+    let next = if on { flags | 1 } else { flags & !1 };
+    if next != flags {
+        // SAFETY: `inv` is a live ammo inventory pointer verified by `SET_INF_AMMO_NATIVE`
+        // byte-check and we are running on the game's update phase.
+        unsafe { ((inv + AMMO_INV_FLAGS) as *mut u32).write(next) };
+    }
+    Ok(())
+}
+
+/// Research aid (`VICTORY_CHEATS_DUMP=1`): every 2 s, the criminal profile
+/// manager's fields `+0x130..+0x1a0` and each per-character record's
+/// `+0x0..+0x20` and `+0x138..+0x170`, logged when they change.
+fn dump_profile(base: usize, now_ms: u64) {
+    static ON: OnceLock<bool> = OnceLock::new();
+    static AT: AtomicU64 = AtomicU64::new(0);
+    static LAST: Mutex<String> = Mutex::new(String::new());
+    if !*ON.get_or_init(|| std::env::var_os("VICTORY_CHEATS_DUMP").is_some_and(|v| v == "1"))
+        || now_ms.saturating_sub(AT.load(Relaxed)) < 2000
+    {
+        return;
+    }
+    AT.store(now_ms, Relaxed);
+    let Some(mgr) = peek(base + RELATIONSHIP_MGR, 8).filter(|m| *m != 0).map(|m| m as usize) else { return };
+    let words = |at: usize, from: usize, to: usize| -> String {
+        let Some(b) = read(at + from, to - from) else { return "?".to_owned() };
+        b.chunks_exact(4)
+            .enumerate()
+            .map(|(i, w)| {
+                let v = u32::from_le_bytes([w[0], w[1], w[2], w[3]]);
+                let f = f32::from_bits(v);
+                if f.is_finite() && f != 0.0 && f.abs() > 1e-4 && f.abs() < 1e7 && (v & 0x7f80_0000) != 0 {
+                    format!("{:x}={v:#x}/{f}", from + i * 4)
+                } else {
+                    format!("{:x}={}", from + i * 4, v as i32)
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let mut text = format!("mgr {}", words(mgr, 0x130, 0x1a0));
+    let count = peek(mgr + 0x148, 4).unwrap_or(0) as u32 & 0x0fff_ffff;
+    let table = peek(mgr + 0x150, 8).unwrap_or(0) as usize;
+    if table != 0 {
+        for n in 0..count.min(4) as usize {
+            // (A bucket: 16 control bytes, then 16 slots of a key and a record.)
+            let rec = table + (n >> 4) * 0x1710 + 0x18 + (n & 15) * 0x170;
+            text.push_str(&format!(" | rec{n} {} {}", words(rec, 0, 0x20), words(rec, 0x138, 0x170)));
+        }
+    }
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if *last != text {
+        tracing::info!(records = count, "title cheats: profile dump {text}");
+        *last = text;
     }
 }
 
 fn periodic_tick(base: usize) {
+    refresh_relationship(base);
+    dump_profile(base, millis_since_start());
     let ped = peek(base + PLAYER_PED, 8).unwrap_or(0) as usize;
+    refresh_physical_state(base, ped);
     // Auto-populate live catalogs once the world / player is loaded (and refresh
     // wardrobe automatically if the player switches between Jason & Lucia!).
     let now_ms = millis_since_start();
@@ -1602,6 +2508,10 @@ fn periodic_tick(base: usize) {
         if vehicle != 0 {
             let _ = repair_vehicle_ptr(base, vehicle);
         }
+    }
+
+    if INF_AMMO.load(Relaxed) && ped != 0 {
+        let _ = set_infinite_ammo_flag(base, ped, true);
     }
 }
 
@@ -2098,6 +3008,9 @@ fn remove_clothing(base: usize, ped: usize, hash: u32, is_outfit: bool) -> Resul
 // ---------------------------------------------------------------------------
 
 fn refresh_all_catalogs(base: usize, manual: bool) -> String {
+    refresh_relationship(base);
+    let ped = peek(base + PLAYER_PED, 8).unwrap_or(0) as usize;
+    refresh_physical_state(base, ped);
     let veh_count = refresh_vehicle_catalog(base);
     let weather_count = refresh_weather_catalog(base);
     let (outfit_count, item_count) = refresh_clothing_catalog(base);

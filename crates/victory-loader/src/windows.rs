@@ -429,3 +429,4 @@ impl LoadedImage {
         unsafe { FreeLibrary(self.module) };
     }
 }
+

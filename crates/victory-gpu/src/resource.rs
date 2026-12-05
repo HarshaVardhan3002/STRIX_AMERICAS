@@ -178,16 +178,20 @@ pub(crate) fn texture_layout(desc: &ResourceDesc) -> Option<texture::Texture> {
         2 => Swizzle::SW_64KB_D,
         l => Swizzle(texture::layout_mode(l)?),
     };
-    texture::Texture::new(&TextureDesc {
-        dimension,
-        width: u32::try_from(desc.width).ok()?,
-        height: desc.height,
-        depth_or_array: u32::from(desc.depth_or_array_size),
-        mips: u32::from(desc.mip_levels),
-        format: desc.format,
-        samples: desc.sample_count.max(1),
-        swizzle,
-    })
+    texture::Texture::for_gpu(
+        &TextureDesc {
+            dimension,
+            width: u32::try_from(desc.width).ok()?,
+            height: desc.height,
+            depth_or_array: u32::from(desc.depth_or_array_size),
+            mips: u32::from(desc.mip_levels),
+            format: desc.format,
+            samples: desc.sample_count.max(1),
+            swizzle,
+        },
+        crate::console::current().pipes(),
+        0,
+    )
     .ok()
 }
 
@@ -1285,6 +1289,9 @@ struct Hosted {
     wanted: std::sync::atomic::AtomicU32,
     /// The next host copy takes the place of one with fewer levels.
     grown: std::sync::atomic::AtomicBool,
+    /// The first level a partly mapped placed texture is shown from
+    /// ([`show_whole_from`]; 0: from where its views say).
+    shown: std::sync::atomic::AtomicU32,
     /// That one, for the next host copy to take the levels both have from
     /// on the card (`crate::texture` `card_offer`); not held: it goes as
     /// any copy replaced does.
@@ -1499,7 +1506,7 @@ fn base_from(desc: &ResourceDesc, first: u32) -> u32 {
         return 0;
     };
     let layout = &t.planes[0].layout;
-    if layout.desc.swizzle.xor() {
+    if !layout.addressable() {
         return 0;
     }
     let block = u64::from(layout.desc.block.max(1));
@@ -1553,7 +1560,7 @@ fn stored_levels(r: &Resource, first: u32) -> Option<(u32, std::sync::Arc<Vec<u8
     }
     let t = texture_layout(&r.desc).filter(|t| t.planes.len() == 1)?;
     let layout = &t.planes[0].layout;
-    if layout.desc.swizzle.xor() {
+    if !layout.addressable() {
         return None;
     }
     let level = read_from(layout, first);
@@ -2025,6 +2032,42 @@ pub(crate) fn title_fills(this: This) -> bool {
     !this.is_null() && fills(&resource(this).desc)
 }
 
+/// Whether a placed texture description `desc` is title-filled ([`fills`]).
+#[cfg(windows)]
+pub(crate) fn placed_title_fills(desc: &[u32; 14]) -> bool {
+    // SAFETY: 56 bytes in the description's layout (as `placed_size`).
+    let d = unsafe { desc.as_ptr().cast::<ResourceDesc>().read_unaligned() };
+    fills(&d)
+}
+
+/// Whether a resource description is depth/stencil-backed (by flag or depth/typeless-depth format).
+#[cfg(windows)]
+fn is_depth_desc(d: &ResourceDesc) -> bool {
+    const ALLOW_DEPTH_STENCIL: u32 = 0x2;
+    if d.flags & ALLOW_DEPTH_STENCIL != 0 {
+        return true;
+    }
+    matches!(
+        pc_format(d.format),
+        19..=22 | 39 | 40 | 44..=47 | 53 | 55
+    )
+}
+
+/// Whether texture `this` is depth/stencil-backed (including typeless depth
+/// resources that may be aliased by a color/float SRV).
+#[cfg(windows)]
+pub(crate) fn is_depth(this: This) -> bool {
+    !this.is_null() && is_depth_desc(&resource(this).desc)
+}
+
+/// Whether a placed texture description `desc` is depth/stencil-backed.
+#[cfg(windows)]
+pub(crate) fn placed_is_depth(desc: &[u32; 14]) -> bool {
+    // SAFETY: 56 bytes in the description's layout (as `placed_size`).
+    let d = unsafe { desc.as_ptr().cast::<ResourceDesc>().read_unaligned() };
+    is_depth_desc(&d)
+}
+
 /// The bytes of title memory texture `this` takes whole (0 for a buffer).
 #[cfg(windows)]
 pub(crate) fn title_texture_bytes(this: This) -> u64 {
@@ -2156,9 +2199,10 @@ fn hosted_with<T>(this: This, make: bool, f: impl FnOnce(&Made) -> T) -> Option<
         if shape_fits && r.host.placed.load(Relaxed) && crate::tiles::wanted() {
             let bytes = footprint(&r.desc).map_or(0, |f| f.size);
             let start = r.data() as u64;
-            // What the upload can read: a console layout, no XOR mode
-            // (`crate::texture` `staging`).
-            let readable = texture_layout(&r.desc).is_some_and(|t| !t.planes[0].layout.desc.swizzle.xor());
+            // What the upload can read: a console layout with addressing
+            // (`crate::texture` `staging`), which the XOR modes have.
+            let readable =
+                texture_layout(&r.desc).is_some_and(|t| t.planes[0].layout.addressable());
             let partly = readable
                 && bytes >= crate::tiles::floor()
                 && (!crate::texture::committed(r.data().cast_const(), bytes as usize)
@@ -2511,6 +2555,67 @@ pub(crate) fn placed_known(address: u64, desc: &[u32; 14]) -> Option<This> {
     map.get(&(address, key)).or_else(|| map.get(&(address, *desc))).map(|&r| r as This)
 }
 
+/// Whether a texture uploaded while only part of its memory is mapped is
+/// shown from its first whole level (`VICTORY_PARTLY_CLAMP=0`: from the level
+/// its view names, as before). On by default: a placed texture's smaller
+/// levels lie first in its memory and arrive first, and the title's view
+/// names levels whose memory is not there yet, which read as black.
+#[cfg(windows)]
+pub(crate) fn partly_clamp() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_PARTLY_CLAMP").is_none_or(|v| v != "0"))
+}
+
+/// The most detailed level, from `first` on, of a placed texture described
+/// by `desc` whose memory lies inside the first `mapped` bytes of what a view
+/// from `first` reads; `first` where that cannot be told (a layout whose
+/// levels are not cut one after another, one level).
+#[cfg(windows)]
+pub(crate) fn first_whole_level(desc: &[u32; 14], first: u32, mapped: u64) -> u32 {
+    let levels = (desc[7] >> 16).clamp(1, 16);
+    first_whole_of(first, levels, mapped, |level| placed_bytes_from(desc, level))
+}
+
+/// [`first_whole_level`] by the bytes a view from each level reads.
+#[cfg(any(windows, test))]
+fn first_whole_of(first: u32, levels: u32, mapped: u64, bytes_from: impl Fn(u32) -> Option<u64>) -> u32 {
+    let Some(all) = bytes_from(first) else {
+        return first;
+    };
+    if mapped >= all || first + 1 >= levels {
+        return first;
+    }
+    // The bytes must shrink with the level, or the layout is not one this can
+    // tell levels apart in (`placed_bytes_from` gives the whole texture then).
+    if bytes_from(first + 1).is_none_or(|next| next >= all) {
+        return first;
+    }
+    (first + 1..levels)
+        .find(|&level| bytes_from(level).is_some_and(|bytes| bytes <= mapped))
+        .unwrap_or(levels - 1)
+}
+
+/// The first level a partly mapped placed texture `this` is shown from
+/// ([`show_whole_from`]); 0: from where its views say.
+#[cfg(windows)]
+pub(crate) fn partly_shown(this: This) -> u32 {
+    if this.is_null() {
+        return 0;
+    }
+    resource(this).host.shown.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Shows placed texture `this` from `level` on (0: as its views say), for a
+/// texture that arrived in part. Whether that changed.
+#[cfg(windows)]
+pub(crate) fn show_whole_from(this: This, level: u32) -> bool {
+    !this.is_null()
+        && resource(this)
+            .host
+            .shown
+            .swap(level, std::sync::atomic::Ordering::Relaxed)
+            != level
+}
 /// For the card accounting line: whether title texture `this` has a host
 /// copy now (2), had one that was let go and not made again (1), or never
 /// had one (0); the bytes (its host copy's on the card, or without one
@@ -3872,7 +3977,7 @@ fn host_texture_as(
     if fills(desc)
         && d.sample_count <= 1
         && clear_value.is_none()
-        && texture_layout(desc).is_some_and(|t| !t.planes[0].layout.desc.swizzle.xor())
+        && texture_layout(desc).is_some_and(|t| t.planes[0].layout.addressable())
         // SAFETY: the description has the host layout, as below.
         && let Some(t) = unsafe {
             crate::pool::texture(
@@ -4115,6 +4220,12 @@ pub(crate) fn default_view_kind(this: This) -> Option<(u32, u32)> {
     Some((d.format, default_view_dimension(d.dimension, d.depth_or_array_size, d.sample_count)?))
 }
 
+/// The array slice / depth count of texture `this` (`0` for buffers or null).
+#[cfg(windows)]
+pub(crate) fn texture_array_size(this: This) -> u32 {
+    texture_memory(this).map_or(0, |(_, d)| u32::from(d.depth_or_array_size))
+}
+
 /// A texture's width and height (`None` for buffers).
 #[cfg(windows)]
 pub(crate) fn texture_size(this: This) -> Option<(u64, u32)> {
@@ -4223,6 +4334,7 @@ fn hand_out_resource(
             placed: std::sync::atomic::AtomicBool::new(false),
             wanted: std::sync::atomic::AtomicU32::new(u32::MAX),
             grown: std::sync::atomic::AtomicBool::new(false),
+            shown: std::sync::atomic::AtomicU32::new(0),
             replaced: std::sync::Mutex::new(None),
         },
     });
@@ -5036,3 +5148,39 @@ pub(crate) fn test_buffer(width: u64) -> This {
 #[cfg(test)]
 #[path = "resource_tests.rs"]
 mod tests;
+
+#[cfg(all(test, windows))]
+mod partly_levels {
+    use super::first_whole_of;
+
+    /// A texture of five levels whose views read 85, 21, 5, 1 and 1 KiB from
+    /// each level on (the two smallest share a block).
+    fn bytes(level: u32) -> Option<u64> {
+        [85u64 << 10, 21 << 10, 5 << 10, 1 << 10, 1 << 10]
+            .get(level as usize)
+            .copied()
+    }
+
+    #[test]
+    fn a_partly_mapped_texture_begins_at_its_first_whole_level() {
+        // All there: the view's own level.
+        assert_eq!(first_whole_of(0, 5, 85 << 10, bytes), 0);
+        // The largest level's memory has not arrived: from the next one.
+        assert_eq!(first_whole_of(0, 5, 64 << 10, bytes), 1);
+        assert_eq!(first_whole_of(0, 5, 21 << 10, bytes), 1);
+        // Less still: the first level that fits.
+        assert_eq!(first_whole_of(0, 5, 6 << 10, bytes), 2);
+        assert_eq!(first_whole_of(0, 5, 512, bytes), 4);
+        // A view that starts later is asked only about its own levels.
+        assert_eq!(first_whole_of(1, 5, 21 << 10, bytes), 1);
+        assert_eq!(first_whole_of(1, 5, 20 << 10, bytes), 2);
+    }
+
+    #[test]
+    fn a_layout_that_does_not_tell_levels_apart_is_left_alone() {
+        // The whole texture's bytes for every level, or one level.
+        assert_eq!(first_whole_of(0, 5, 10 << 10, |_| Some(85 << 10)), 0);
+        assert_eq!(first_whole_of(0, 1, 10 << 10, bytes), 0);
+        assert_eq!(first_whole_of(0, 5, 10 << 10, |_| None), 0);
+    }
+}

@@ -465,6 +465,38 @@ fn water_light_left_out(shaders: &[Arc<Shader>]) -> bool {
     shaders.iter().any(|s| water_light_left_out_for(nvidia, max_wave, force_on, s.hash.as_str()))
 }
 
+/// The breakable-glass alpha prepass pixel program, which crashes AMD's
+/// driver compiler (`amdxc64`, `0xC0000005`) on RX 9060 XT / 9070 / 9070 XT
+/// when its pipeline is made. Left out on those cards unless
+/// `VICTORY_AMD_GLASS_PREPASS=1` (from Darner's amd.rs via larp,
+/// GPL-3.0-or-later): the glass then draws without its prepass. Other cards,
+/// RDNA 3 among them, compile it and keep it.
+const AMD_GLASS_PREPASS: &str = "cad3ecfdcdcf2a7d";
+
+/// The host is an AMD RX 9000 card ([`set_amd_rdna4`], when the device is made).
+static AMD_RDNA4: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn set_amd_rdna4(on: bool) {
+    AMD_RDNA4.store(on, Ordering::Relaxed);
+    if on {
+        tracing::info!(
+            "AMD RX 9000 card: the glass prepass program {AMD_GLASS_PREPASS} is left out (amdxc64 crash; \
+             VICTORY_AMD_GLASS_PREPASS=1 keeps it)"
+        );
+    }
+}
+
+fn amd_glass_left_out_for(rdna4: bool, keep: bool, hash: &str) -> bool {
+    rdna4 && !keep && hash.eq_ignore_ascii_case(AMD_GLASS_PREPASS)
+}
+
+fn amd_glass_left_out(shaders: &[Arc<Shader>]) -> bool {
+    static KEEP: OnceLock<bool> = OnceLock::new();
+    let keep = *KEEP.get_or_init(|| std::env::var_os("VICTORY_AMD_GLASS_PREPASS").is_some_and(|v| v == "1"));
+    let rdna4 = AMD_RDNA4.load(Ordering::Relaxed);
+    shaders.iter().any(|s| amd_glass_left_out_for(rdna4, keep, s.hash.as_str()))
+}
+
 fn left_out(shaders: &[Arc<Shader>]) -> Option<&'static str> {
     let listed = leave_out();
     if !listed.is_empty() && shaders.iter().any(|s| listed.contains(&s.hash)) {
@@ -472,6 +504,9 @@ fn left_out(shaders: &[Arc<Shader>]) -> Option<&'static str> {
     }
     if water_light_left_out(shaders) {
         return Some("water tiled light on NVIDIA wave32 (dark tile blocks; VICTORY_WATER_LIGHT=1 runs it)");
+    }
+    if amd_glass_left_out(shaders) {
+        return Some("AMD amdxc64 breakable-glass prepass crash workaround (VICTORY_AMD_GLASS_PREPASS=1 keeps it)");
     }
     None
 }
@@ -945,6 +980,19 @@ mod tests {
         assert_eq!(effective_slow_limit(4, false, false), 4);
         assert_eq!(effective_slow_limit(4, true, false), 4);
         assert_eq!(effective_slow_limit(4, true, true), usize::MAX);
+    }
+
+    #[test]
+    fn glass_prepass_is_left_out_on_rx_9000_only() {
+        assert!(amd_glass_left_out_for(true, false, "cad3ecfdcdcf2a7d"));
+        assert!(amd_glass_left_out_for(true, false, "CAD3ECFDCDCF2A7D"));
+        assert!(!amd_glass_left_out_for(true, true, "cad3ecfdcdcf2a7d"));
+        assert!(!amd_glass_left_out_for(false, false, "cad3ecfdcdcf2a7d"));
+        assert!(!amd_glass_left_out_for(true, false, "5dc3b25986622949"));
+        assert!(crate::indirect::is_rdna4_name("AMD Radeon RX 9070 XT"));
+        assert!(crate::indirect::is_rdna4_name("AMD Radeon RX 9060 XT"));
+        assert!(!crate::indirect::is_rdna4_name("AMD Radeon RX 7900 XTX"));
+        assert!(!crate::indirect::is_rdna4_name("AMD Radeon RX 6900 XT"));
     }
 
     #[test]

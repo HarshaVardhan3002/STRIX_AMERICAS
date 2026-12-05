@@ -28,10 +28,13 @@ mod crash;
 #[cfg(windows)]
 pub mod descriptor_sites;
 pub mod detail;
+pub mod dualsense;
 pub mod frame_rate;
 pub mod glass_ssr;
+pub mod haptics;
 #[cfg(windows)]
 mod minidump;
+pub mod pad_effects;
 pub mod prepare;
 pub mod postfx;
 pub(crate) mod publish;
@@ -62,6 +65,10 @@ pub mod tls;
 #[cfg(all(test, windows))]
 pub(crate) static TEST_LOAD_LOCK: std::sync::RwLock<()> = std::sync::RwLock::new(());
 
+#[cfg(windows)]
+mod ps5_rumble;
+#[cfg(windows)]
+mod vehicle_notch;
 /// The title's TLS index and its rewritten TLS-array loads, for code of
 /// ours that reads the title's thread-local data or compares its code.
 #[cfg(windows)]
@@ -98,3 +105,4 @@ pub use windows::{
 pub const DLL_PROCESS_ATTACH: u32 = 1;
 /// `DLL_PROCESS_DETACH`.
 pub const DLL_PROCESS_DETACH: u32 = 0;
+

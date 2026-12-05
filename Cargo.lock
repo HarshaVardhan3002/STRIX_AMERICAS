@@ -920,6 +920,7 @@ dependencies = [
  "opus-pure",
  "tempfile",
  "tracing",
+ "victory-core",
  "victory-formats",
  "victory-gpu",
  "victory-loader",
@@ -942,6 +943,7 @@ dependencies = [
  "tracing",
  "victory-core",
  "victory-pe",
+ "windows",
  "windows-sys",
 ]
 

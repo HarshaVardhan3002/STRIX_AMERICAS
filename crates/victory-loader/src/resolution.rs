@@ -115,6 +115,61 @@ pub fn primary_monitor_size() -> Option<(u32, u32)> {
     None
 }
 
+/// The primary monitor's refresh rate for this run (`VICTORY_DISPLAY_HZ`,
+/// for example `60`): set if the monitor has that rate at its current size,
+/// as a temporary mode that Windows takes back when the process ends, even
+/// by a crash. A rate that 30 frames divide (60) shows each frame for the
+/// same time; at 82 Hz frames were shown for 3 and 2 refreshes in turn.
+#[cfg(windows)]
+pub fn set_run_refresh() {
+    use windows_sys::Win32::Graphics::Gdi::{
+        CDS_FULLSCREEN, ChangeDisplaySettingsExW, DEVMODEW, DISP_CHANGE_SUCCESSFUL, DM_DISPLAYFREQUENCY, DM_PELSHEIGHT,
+        DM_PELSWIDTH, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW,
+    };
+    let Some(hz) = std::env::var("VICTORY_DISPLAY_HZ").ok().and_then(|v| v.trim().parse::<u32>().ok()).filter(|&hz| hz >= 24) else {
+        return;
+    };
+    let mut now: DEVMODEW = unsafe { std::mem::zeroed() };
+    now.dmSize = size_of::<DEVMODEW>() as u16;
+    // SAFETY: a DEVMODEW with its size set; null is the primary display.
+    if unsafe { EnumDisplaySettingsW(std::ptr::null(), ENUM_CURRENT_SETTINGS, &raw mut now) } == 0 {
+        return;
+    }
+    if now.dmDisplayFrequency == hz {
+        tracing::info!(hz, "display: already at the refresh rate asked (VICTORY_DISPLAY_HZ)");
+        return;
+    }
+    let mut mode: DEVMODEW = unsafe { std::mem::zeroed() };
+    mode.dmSize = size_of::<DEVMODEW>() as u16;
+    let mut found = None;
+    let mut i = 0;
+    // SAFETY: as above, for each mode the display lists.
+    while unsafe { EnumDisplaySettingsW(std::ptr::null(), i, &raw mut mode) } != 0 {
+        if (mode.dmPelsWidth, mode.dmPelsHeight, mode.dmDisplayFrequency) == (now.dmPelsWidth, now.dmPelsHeight, hz) {
+            found = Some(mode);
+            break;
+        }
+        i += 1;
+    }
+    let Some(mut mode) = found else {
+        tracing::warn!(hz, now = now.dmDisplayFrequency, "display: the monitor has no such refresh rate at its size (VICTORY_DISPLAY_HZ); left as it is");
+        return;
+    };
+    mode.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYFREQUENCY;
+    // SAFETY: a mode the display listed; temporary (CDS_FULLSCREEN).
+    let r = unsafe {
+        ChangeDisplaySettingsExW(std::ptr::null(), &raw const mode, std::ptr::null_mut(), CDS_FULLSCREEN, std::ptr::null())
+    };
+    if r == DISP_CHANGE_SUCCESSFUL {
+        tracing::info!(hz, was = now.dmDisplayFrequency, "display: refresh rate set for this run (VICTORY_DISPLAY_HZ; Windows restores it at exit)");
+    } else {
+        tracing::warn!(hz, result = r, "display: the refresh rate could not be set (VICTORY_DISPLAY_HZ)");
+    }
+}
+
+#[cfg(not(windows))]
+pub fn set_run_refresh() {}
+
 /// True when `(w, h)` differs meaningfully from 16:9 (16:10, 21:9, 32:9, etc.).
 pub fn is_non_16_9(w: u32, h: u32) -> bool {
     if w == 0 || h == 0 {
@@ -588,6 +643,7 @@ pub const MAP_CURSOR_NORM: Site = Site {
 
 pub const MAP_CURSOR_RSI_HELPER_OFF: usize = 0x0b;
 pub const MAP_CURSOR_RDI_HELPER_OFF: usize = 0x15;
+pub const MAP_CURSOR_RCX_XMM6_HELPER_OFF: usize = 0x26;
 pub const MAP_CURSOR_DATA_WH_OFF: usize = 0x40;
 
 /// `+0x2324770..+0x23247b0` (`FUN_142324770` + trailing `int3` padding, 64 B):
@@ -661,6 +717,15 @@ pub const MAP_CURSOR_HOVER_PHYS: Site = Site {
     bytes: &[0xc5, 0xfb, 0x10, 0x86, 0x40, 0x01, 0x00, 0x00], // vmovsd xmm0, [rsi+0x140]
 };
 
+/// `+0x232415d` inside `FUN_142324150`: reads cursor position into `xmm6`
+/// when clicking the map to place or toggle a waypoint/marker (`FUN_1422da890`).
+/// Patched to compute physical `[rcx + 0xa8] * (W, H)` into `xmm6`.
+pub const MAP_CURSOR_MARKER_PHYS: Site = Site {
+    at: 0x232415d,
+    what: "pause-map cursor physical marker click",
+    bytes: &[0xc5, 0xfb, 0x10, 0xb1, 0x40, 0x01, 0x00, 0x00], // vmovsd xmm6, [rcx+0x140]
+};
+
 /// Affine transform `(inv_scale, off_x, off_y)` mapping physical map pixel
 /// coordinates `(px, py)` into the centered `3840x2160` `fwuiSafeZone` local
 /// coordinates `(ux, uy) = (px * inv_scale + off_x, py * inv_scale + off_y)`
@@ -695,6 +760,12 @@ pub fn map_cursor_norm_code(width: u32, height: u32) -> Vec<u8> {
     // +0x15: helper_rdi_phys: xmm0 = [rdi+0xa8] * (W, H)
     c.extend([0xc5, 0xfb, 0x10, 0x87, 0xa8, 0x00, 0x00, 0x00]); // vmovsd xmm0, [rdi+0xa8]
     c.extend([0xc5, 0xf8, 0x59, 0x05]); // vmulps xmm0, xmm0, [rip+data_wh]
+    c.extend(rel(data_wh, at + c.len() + 4));
+    c.push(0xc3); // ret
+    assert_eq!(c.len(), MAP_CURSOR_RCX_XMM6_HELPER_OFF);
+    // +0x26: helper_rcx_xmm6_phys: xmm6 = [rcx+0xa8] * (W, H) (lanes 2..3 zeroed)
+    c.extend([0xc5, 0xfb, 0x10, 0xb1, 0xa8, 0x00, 0x00, 0x00]); // vmovsd xmm6, [rcx+0xa8]
+    c.extend([0xc5, 0xc8, 0x59, 0x35]); // vmulps xmm6, xmm6, [rip+data_wh]
     c.extend(rel(data_wh, at + c.len() + 4));
     c.push(0xc3); // ret
     assert!(c.len() <= MAP_CURSOR_DATA_WH_OFF);
@@ -925,6 +996,88 @@ pub unsafe fn write(base: usize, size: usize, site: &Site, code: &[u8]) -> Patch
     Patched::Done
 }
 
+/// The interface laid out as at 4K by its root size, for outputs under 2160
+/// lines (`2160 / height`; `None` at 2160 and above): the UI root size
+/// (+0x1492d7924/28, written with the output size at +0x1de410a) becomes the
+/// output times this (3840x2160 for 2560x1440), and the title draws its
+/// interface into a target of that size and scales it to the output itself.
+/// It takes the place of the `fwui` layout scale ([`ui_scale_for_output`]),
+/// which at 2560x1440 drew the phone screen's content in the top-left two
+/// thirds of the phone and the nearby-missions markers out of place, since
+/// those are not laid out by the root's scale. With the root size the HUD,
+/// the phone, the nearby-missions markers, the pause map and the minimap
+/// were all right by eye at 2560x1440 (2026-12-04).
+pub fn ui_root_scale_for(height: Option<u32>) -> Option<f32> {
+    let h = height.filter(|&h| h < 2160)?;
+    Some(2160.0 / h as f32)
+}
+
+/// With the root size ([`ui_root_scale_for`]) the screen map instance took its size from the UI
+/// root (3840x2160) while the targets it draws into stay at the output size,
+/// so its blips sat off the map, the more the further from its centre
+/// (2026-12-04). These give the map the output size back, as with the title's
+/// own sizes: `+0x1833fe3`/`+0x1833fed` in `+0x1833fd0` (the screen target's
+/// size for the map) read the output height/width (`+0x91ac9fc`/`+0x8fdc560`)
+/// instead of the root's (`+0x92d7928`/`+0x92d7924`), and `+0x2a61641` in
+/// `+0x2a61610` (which rebuilds the map when the sizes differ) asks the UI
+/// root provider's output-size slot (`+0x18`) instead of its root-size slot
+/// (`+0x30`).
+pub const MAP_SIZE_HEIGHT: Site = Site {
+    at: 0x1833fe3,
+    what: "screen map's height from the output, not the UI root",
+    bytes: &[0xc5, 0xf2, 0x2a, 0x0d, 0x3d, 0x39, 0xaa, 0x07],
+};
+/// See [`MAP_SIZE_HEIGHT`].
+pub const MAP_SIZE_WIDTH: Site = Site {
+    at: 0x1833fed,
+    what: "screen map's width from the output, not the UI root",
+    bytes: &[0xc5, 0xfa, 0x2a, 0x05, 0x2f, 0x39, 0xaa, 0x07],
+};
+/// See [`MAP_SIZE_HEIGHT`].
+pub const MAP_SIZE_CHECK: Site = Site {
+    at: 0x2a61641,
+    what: "screen map's size check against the output size",
+    bytes: &[0xff, 0x50, 0x30],
+};
+/// The output size the title keeps (width; the height at `+0x91ac9fc`).
+pub const OUTPUT_WIDTH_KEPT: usize = 0x8fdc560;
+pub const OUTPUT_HEIGHT_KEPT: usize = 0x91ac9fc;
+
+/// `site`'s 8-byte `vcvtsi2ss xmm, xmm, [rip + d]` pointed at `to` instead.
+pub fn repoint_load(site: &Site, to: usize) -> Vec<u8> {
+    let mut c = site.bytes[..4].to_vec();
+    c.extend(rel(to, site.at + 8));
+    c
+}
+
+/// `+0x1de410a..+0x1de4137` in `+0x1de4030`: the UI root size
+/// (+0x1492d7924/28) taken from the output size (or, windowed, +0x134/+0x138).
+pub const UI_ROOT_SITE: Site = Site {
+    at: 0x1de410a,
+    what: "UI root size (the UI's layout size)",
+    bytes: &[
+        0x48, 0x8d, 0x86, 0x34, 0x01, 0x00, 0x00, 0x48, 0x81, 0xc6, 0x38, 0x01, 0x00, 0x00, 0x80, 0x3d, 0xd5, 0xf7, 0xb5,
+        0x08, 0x00, 0x49, 0x0f, 0x44, 0xc7, 0x49, 0x0f, 0x44, 0xf6, 0x8b, 0x00, 0x89, 0x05, 0xf5, 0x37, 0x4f, 0x07, 0x8b,
+        0x06, 0x89, 0x05, 0xf1, 0x37, 0x4f, 0x07,
+    ],
+};
+/// The UI root size the title keeps.
+pub const UI_ROOT_SIZE: usize = 0x92d7924;
+
+/// What goes at [`UI_ROOT_SITE`]: the root size stored as `width` x
+/// `height`, the rest `nop` (the same length).
+pub fn ui_root_code(width: u32, height: u32) -> Vec<u8> {
+    let mut c = Vec::new();
+    for (i, v) in [width, height].into_iter().enumerate() {
+        // mov dword [rip + d], imm32 (10 bytes; d from the next instruction)
+        c.extend([0xc7, 0x05]);
+        c.extend(rel(UI_ROOT_SIZE + 4 * i, UI_ROOT_SITE.at + c.len() + 8));
+        c.extend(v.to_le_bytes());
+    }
+    c.resize(UI_ROOT_SITE.bytes.len(), 0x90);
+    c
+}
+
 /// Applies what the switches ask for; a line each in the log and on
 /// standard output.
 ///
@@ -973,6 +1126,16 @@ pub unsafe fn apply_asked(base: usize, size: usize, allow_upscaler_override: boo
         if is_non_16_9(w, h) {
             patch_aspect = true;
         }
+        let root_scale = if own_interface { None } else { ui_root_scale_for(Some(h)) };
+        if let Some(rs) = root_scale {
+            let (rw, rh) = ((w as f32 * rs).round() as u32 & !1, (h as f32 * rs).round() as u32 & !1);
+            asked.push((&UI_ROOT_SITE, ui_root_code(rw, rh), format!("{rw}x{rh}")));
+            asked.push((&MAP_SIZE_HEIGHT, repoint_load(&MAP_SIZE_HEIGHT, OUTPUT_HEIGHT_KEPT), "output height".into()));
+            asked.push((&MAP_SIZE_WIDTH, repoint_load(&MAP_SIZE_WIDTH, OUTPUT_WIDTH_KEPT), "output width".into()));
+            asked.push((&MAP_SIZE_CHECK, vec![0xff, 0x50, 0x18], "output-size slot".into()));
+        }
+        let map_own_interface = own_interface;
+        let own_interface = own_interface || root_scale.is_some();
         if !own_interface
             && let Some(ui_scale) = ui_scale_for_output(w, h)
         {
@@ -998,7 +1161,7 @@ pub unsafe fn apply_asked(base: usize, size: usize, allow_upscaler_override: boo
                 tracing::warn!("resolution: skipping UI scale patches (one or more fwui root sites differ)");
             }
         }
-        if !own_interface
+        if !map_own_interface
             && let Some((inv_scale, off_x, off_y)) = map_cursor_ui_transform(w, h)
         {
             // SAFETY: caller guarantees the image of `size` bytes at `base` is mapped.
@@ -1010,18 +1173,21 @@ pub unsafe fn apply_asked(base: usize, size: usize, allow_upscaler_override: boo
                     && matches(base, size, &MAP_CURSOR_GET_PHYS) == Patched::Done
                     && matches(base, size, &MAP_CURSOR_UNPROJECT_PHYS) == Patched::Done
                     && matches(base, size, &MAP_CURSOR_HOVER_PHYS) == Patched::Done
+                    && matches(base, size, &MAP_CURSOR_MARKER_PHYS) == Patched::Done
             };
             if map_ok {
                 let label = format!("{w}x{h} (inv={inv_scale:.4}, off=({off_x:.1},{off_y:.1}))");
                 let rdi_helper = MAP_CURSOR_NORM.at + MAP_CURSOR_RDI_HELPER_OFF;
                 let rsi_helper = MAP_CURSOR_NORM.at + MAP_CURSOR_RSI_HELPER_OFF;
+                let rcx_xmm6_helper = MAP_CURSOR_NORM.at + MAP_CURSOR_RCX_XMM6_HELPER_OFF;
                 asked.push((&MAP_CURSOR_NORM, map_cursor_norm_code(w, h), label.clone()));
                 asked.push((&MAP_CURSOR_NORM_TO_PX, map_cursor_norm_to_px_code(inv_scale, off_x, off_y), label.clone()));
                 asked.push((&MAP_CURSOR_SET_UI, map_cursor_set_ui_code(), label.clone()));
                 asked.push((&MAP_CURSOR_PASS_PHYS, map_cursor_pass_phys_code(), label.clone()));
                 asked.push((&MAP_CURSOR_GET_PHYS, map_cursor_call_phys_code(MAP_CURSOR_GET_PHYS.at, rdi_helper), label.clone()));
                 asked.push((&MAP_CURSOR_UNPROJECT_PHYS, map_cursor_call_phys_code(MAP_CURSOR_UNPROJECT_PHYS.at, rdi_helper), label.clone()));
-                asked.push((&MAP_CURSOR_HOVER_PHYS, map_cursor_call_phys_code(MAP_CURSOR_HOVER_PHYS.at, rsi_helper), label));
+                asked.push((&MAP_CURSOR_HOVER_PHYS, map_cursor_call_phys_code(MAP_CURSOR_HOVER_PHYS.at, rsi_helper), label.clone()));
+                asked.push((&MAP_CURSOR_MARKER_PHYS, map_cursor_call_phys_code(MAP_CURSOR_MARKER_PHYS.at, rcx_xmm6_helper), label));
             } else {
                 tracing::warn!("resolution: skipping pause-map cursor patches (one or more sites differ)");
             }
@@ -1057,6 +1223,39 @@ pub unsafe fn apply_asked(base: usize, size: usize, allow_upscaler_override: boo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The two stores land on the title's root size, the block keeps its
+    /// length, and the bytes replaced are the title's two stores to it.
+    #[test]
+    fn the_map_size_loads_move_from_the_root_to_the_output() {
+        let disp = |site: &Site, code: &[u8]| (site.at + 8) as i64 + i64::from(i32::from_le_bytes(code[4..8].try_into().unwrap()));
+        // The title's: the root size.
+        assert_eq!(disp(&MAP_SIZE_HEIGHT, MAP_SIZE_HEIGHT.bytes), (UI_ROOT_SIZE + 4) as i64);
+        assert_eq!(disp(&MAP_SIZE_WIDTH, MAP_SIZE_WIDTH.bytes), UI_ROOT_SIZE as i64);
+        // Ours: the output size, same instruction otherwise.
+        let h = repoint_load(&MAP_SIZE_HEIGHT, OUTPUT_HEIGHT_KEPT);
+        let w = repoint_load(&MAP_SIZE_WIDTH, OUTPUT_WIDTH_KEPT);
+        assert_eq!(disp(&MAP_SIZE_HEIGHT, &h), OUTPUT_HEIGHT_KEPT as i64);
+        assert_eq!(disp(&MAP_SIZE_WIDTH, &w), OUTPUT_WIDTH_KEPT as i64);
+        assert_eq!(h, [0xc5, 0xf2, 0x2a, 0x0d, 0x11, 0x8a, 0x97, 0x07]);
+        assert_eq!(w, [0xc5, 0xfa, 0x2a, 0x05, 0x6b, 0x85, 0x7a, 0x07]);
+    }
+
+    #[test]
+    fn the_ui_root_stores_land_on_the_root_size() {
+        let c = ui_root_code(3840, 2160);
+        assert_eq!(c.len(), UI_ROOT_SITE.bytes.len());
+        for (i, start) in [0usize, 10].into_iter().enumerate() {
+            assert_eq!(c[start..start + 2], [0xc7, 0x05]);
+            let disp = i64::from(i32::from_le_bytes(c[start + 2..start + 6].try_into().unwrap()));
+            assert_eq!((UI_ROOT_SITE.at + start + 10) as i64 + disp, (UI_ROOT_SIZE + 4 * i) as i64);
+        }
+        assert!(c[20..].iter().all(|&b| b == 0x90));
+        let b = UI_ROOT_SITE.bytes;
+        let store = |op_end: usize| (UI_ROOT_SITE.at + op_end) as i64 + i64::from(i32::from_le_bytes(b[op_end - 4..op_end].try_into().unwrap()));
+        assert_eq!(store(37), UI_ROOT_SIZE as i64);
+        assert_eq!(store(45), (UI_ROOT_SIZE + 4) as i64);
+    }
 
     #[test]
     fn switches_parse() {
@@ -1522,6 +1721,7 @@ mod tests {
             const HARNESS_SET_UI_OFF: usize = 0x600;
             const HARNESS_RDI_OFF: usize = 0x680;
             const HARNESS_RSI_OFF: usize = 0x700;
+            const HARNESS_RCX_XMM6_OFF: usize = 0x780;
 
             // Mock FUN_1423247b0(rcx: *mut f32, xmm1: f32): writes *rcx = xmm1; ret.
             let mock_set_prop: [u8; 5] = [0xc5, 0xfa, 0x11, 0x09, 0xc3]; // vmovss [rcx], xmm1 ; ret
@@ -1569,12 +1769,28 @@ mod tests {
             h_rsi.extend([0x48, 0x83, 0xc4, 0x20, 0x5e, 0xc3]); // add rsp, 0x20 ; pop rsi ; ret
             std::ptr::copy_nonoverlapping(h_rsi.as_ptr(), page.add(HARNESS_RSI_OFF), h_rsi.len());
 
+            // Harness for helper_rcx_xmm6_phys: fn(controller: *const u8, out_xmm6: *mut [f32; 4])
+            // Preserves callee-saved xmm6, poisons it first to verify upper lanes are zeroed,
+            // invokes helper_rcx_xmm6_phys, and stores all 4 lanes to *rdx.
+            let mut h_rcx6 = Vec::new();
+            h_rcx6.extend([0x48, 0x83, 0xec, 0x38]); // sub rsp, 0x38
+            h_rcx6.extend([0xc5, 0xf8, 0x11, 0x74, 0x24, 0x20]); // vmovups [rsp+0x20], xmm6
+            h_rcx6.extend([0xc5, 0xc9, 0x76, 0xf6]); // vpcmpeqd xmm6, xmm6, xmm6 (poison all 128 bits)
+            let c_rcx6 = HARNESS_RCX_XMM6_OFF + h_rcx6.len();
+            h_rcx6.push(0xe8); // call helper_rcx_xmm6_phys
+            h_rcx6.extend(rel(NORM_OFF + MAP_CURSOR_RCX_XMM6_HELPER_OFF, c_rcx6 + 5));
+            h_rcx6.extend([0xc5, 0xf8, 0x11, 0x32]); // vmovups [rdx], xmm6
+            h_rcx6.extend([0xc5, 0xf8, 0x10, 0x74, 0x24, 0x20]); // vmovups xmm6, [rsp+0x20]
+            h_rcx6.extend([0x48, 0x83, 0xc4, 0x38, 0xc3]); // add rsp, 0x38 ; ret
+            std::ptr::copy_nonoverlapping(h_rcx6.as_ptr(), page.add(HARNESS_RCX_XMM6_OFF), h_rcx6.len());
+
             let fn_norm: extern "C" fn(*const u8, *mut [f32; 2]) = std::mem::transmute(page.add(NORM_OFF));
             let fn_norm_to_px: extern "C" fn(usize, *mut [f32; 2], *const [f32; 2]) =
                 std::mem::transmute(page.add(NORM_TO_PX_OFF));
             let fn_set_ui: extern "C" fn(*mut u8, *mut [f32; 4]) = std::mem::transmute(page.add(HARNESS_SET_UI_OFF));
             let fn_rdi: extern "C" fn(*const u8, *mut [f32; 2]) = std::mem::transmute(page.add(HARNESS_RDI_OFF));
             let fn_rsi: extern "C" fn(*const u8, *mut [f32; 2]) = std::mem::transmute(page.add(HARNESS_RSI_OFF));
+            let fn_rcx6: extern "C" fn(*const u8, *mut [f32; 4]) = std::mem::transmute(page.add(HARNESS_RCX_XMM6_OFF));
 
             let approx = |a: f32, b: f32| (a - b).abs() < 1e-2;
             let cases = [
@@ -1621,6 +1837,12 @@ mod tests {
                 let mut rsi_px = [0.0f32; 2];
                 fn_rsi(controller.as_ptr(), &mut rsi_px);
                 assert!(approx(rsi_px[0], expected_px[0]) && approx(rsi_px[1], expected_px[1]));
+
+                let mut marker_xmm6 = [-1.0f32; 4];
+                fn_rcx6(controller.as_ptr(), &mut marker_xmm6);
+                assert!(approx(marker_xmm6[0], expected_px[0]) && approx(marker_xmm6[1], expected_px[1]));
+                assert_eq!(marker_xmm6[2], 0.0);
+                assert_eq!(marker_xmm6[3], 0.0);
             }
 
             VirtualFree(page.cast(), 0, MEM_RELEASE);

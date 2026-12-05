@@ -94,6 +94,8 @@
 
 pub(crate) use victory_dxil::bitcode;
 mod container;
+/// The digest D3D12 checks of a container, over its bytes from offset 20 on.
+pub use container::hash as container_digest;
 #[cfg(all(test, windows))]
 mod cube_array_tests;
 #[cfg(all(test, windows))]

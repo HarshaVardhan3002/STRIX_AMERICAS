@@ -204,8 +204,12 @@ pub enum Cheat {
     /// position; floats as their bits (so the cheat stays `Eq`/`Hash`), the
     /// heading `u32::MAX` to keep the current one ([`Cheat::teleport`]).
     Teleport { x: u32, y: u32, z: u32, heading: u32 },
-    /// Benchmark tools: the player's cash set to exactly this many dollars.
+    /// Benchmark tools: the player's physical wallet cash (`0x545aa73a`) set to
+    /// exactly this many dollars.
     SetCash(i64),
+    /// Benchmark tools: the player's BuckMe / bank account (`0x96f2de61`) set
+    /// to exactly this many dollars.
+    SetBuckMe(i64),
     /// Benchmark tools: how far the player goes each frame, times the game's
     /// own movement (1 = off), on foot and in vehicles.
     SpeedBoost(u8),
@@ -215,6 +219,30 @@ pub enum Cheat {
     /// Benchmark tools: health full, no wanted level, the vehicle repaired and
     /// the cash set to this many dollars (the state a test begins from).
     ResetTestState(i64),
+    /// Change Jason & Lucia's shared relationship level (the couple's page of
+    /// the pause menu): `0` = Running on Empty (1/4), `1` = Not So Hot (2/4),
+    /// `2` = Crazy in Love (3/4), `3` = Hot Together (4/4); `10` / `11` one
+    /// level down / up.
+    SetRelationship(u8),
+    /// Change one character's own Criminal Profile (their sheet in the pause
+    /// menu): `who` 1 = Jason, 2 = Lucia; `score` from +100 (Professional)
+    /// to -100 (Psycho), as the game keeps it ([`criminal_profile_label`]).
+    SetCharacterProfile { who: u8, score: i8 },
+    /// Change one (or all, when `slot == u8::MAX`) of the player's Physical
+    /// Level attributes (`slot` 0..=3 -> `attr_id` 30..=33) to `level`
+    /// (`u8::MAX` = max rank).
+    SetPhysicalLevel { slot: u8, level: u8 },
+    /// Change one of Jason's or Lucia's Fitness stats in `CStatsMgr`:
+    /// `owner` 0=Active ped, 1=Jason, 2=Lucia;
+    /// `stat` 0=Muscle, 1=Cardio, 2=Focus, 3=Weight.
+    SetFitnessStat { owner: u8, stat: u8, value: i32 },
+    /// Toggle infinite ammo on the active player ped's weapon inventory.
+    InfiniteAmmo(bool),
+    /// Force full wide hard aim lock-on whenever aiming with a gun (LT).
+    AimAssist(bool),
+    /// One-shot combat mode for player attacks: `0` = Off, `1` = 1-Shot Kill,
+    /// `2` = 1-Shot Incapacitate.
+    OneShotMode(u8),
 }
 
 impl Cheat {
@@ -247,8 +275,126 @@ pub struct PlayerPose {
     pub in_vehicle: bool,
 }
 
+/// Jason & Lucia's shared relationship as last read from the game.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RelationshipState {
+    /// `0..=3`: level 1/4 to 4/4 ([`relationship_label`]).
+    pub tier: u8,
+    /// Score in `0..=100`.
+    pub score: i32,
+    /// The game's lock flag (`[mgr + 0x191]`).
+    pub irredeemable: bool,
+}
+
+impl RelationshipState {
+    /// The level shown (`0..=3`).
+    pub fn effective_tier(self) -> u8 {
+        self.tier.min(3)
+    }
+
+    pub fn label(self) -> &'static str {
+        relationship_label(self.effective_tier())
+    }
+}
+
+/// The relationship level's name as the pause menu shows it (`0..=3`).
+pub fn relationship_label(tier: u8) -> &'static str {
+    match tier {
+        0 => "Running on Empty",
+        1 => "Not So Hot",
+        2 => "Crazy in Love",
+        _ => "Hot Together",
+    }
+}
+
+/// A character's Criminal Profile tier names (`0..=3`), Professional first.
+pub const CRIMINAL_PROFILES: [&str; 4] = ["Professional", "Hardened", "Violent", "Psycho"];
+
+/// The score [`Cheat::SetCharacterProfile`] gives each tier: values the
+/// pause menu was seen to show as that tier (Lucia at -25 Hardened, -60
+/// Violent, Jason at -88 Psycho, +90 Professional).
+pub const CRIMINAL_PROFILE_SCORES: [i8; 4] = [90, -25, -60, -90];
+
+/// The tier a character's score is shown as (`0..=3`): the nearest of
+/// [`CRIMINAL_PROFILE_SCORES`] (the game's own cut-offs are not read).
+pub fn criminal_profile_tier(score: f32) -> u8 {
+    CRIMINAL_PROFILE_SCORES
+        .iter()
+        .enumerate()
+        .min_by(|a, b| (f32::from(*a.1) - score).abs().total_cmp(&(f32::from(*b.1) - score).abs()))
+        .map_or(0, |(i, _)| i as u8)
+}
+
+/// A character's Criminal Profile tier name for `score`.
+pub fn criminal_profile_label(score: f32) -> &'static str {
+    CRIMINAL_PROFILES[usize::from(criminal_profile_tier(score))]
+}
+
+/// Jason's and Lucia's Criminal Profile scores as last read from the game.
+static CHARACTER_PROFILES: Mutex<[Option<f32>; 2]> = Mutex::new([None, None]);
+
+pub fn publish_character_profiles(scores: [Option<f32>; 2]) {
+    *CHARACTER_PROFILES.lock().unwrap_or_else(|e| e.into_inner()) = scores;
+}
+
+/// `[Jason, Lucia]`.
+pub fn character_profiles() -> [Option<f32>; 2] {
+    *CHARACTER_PROFILES.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// One live Physical Level attribute (`attr_id` 30..=33 on `CPedAttributeComponent`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PhysicalAttrEntry {
+    pub slot: u8,
+    pub attr_id: u32,
+    pub name: String,
+    pub rank: i32,
+    pub base_rank: i32,
+    pub min_rank: i32,
+    pub max_rank: i32,
+    pub points: i32,
+}
+
+/// Live snapshot of the active character's Physical Level attributes and both
+/// protagonists' Fitness stats.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PhysicalState {
+    pub character: String,
+    pub attrs: Vec<PhysicalAttrEntry>,
+    /// Active character's `[Muscle, Cardio, Focus, Weight]` from `CStatsMgr`.
+    pub fitness: [Option<i32>; 4],
+    /// Jason's `[Muscle, Cardio, Focus, Weight]` from `CStatsMgr`.
+    pub fitness_jason: [Option<i32>; 4],
+    /// Lucia's `[Muscle, Cardio, Focus, Weight]` from `CStatsMgr`.
+    pub fitness_lucia: [Option<i32>; 4],
+}
+
+impl PhysicalState {
+    /// Returns the fitness array for `owner` (`0` = Active, `1` = Jason, `2` = Lucia).
+    pub fn fitness_for(&self, owner: u8) -> &[Option<i32>; 4] {
+        match owner {
+            1 => &self.fitness_jason,
+            2 => &self.fitness_lucia,
+            _ => &self.fitness,
+        }
+    }
+}
+
+/// Display name for a Fitness stat index (`0..=3`).
+pub fn fitness_stat_label(stat: u8) -> &'static str {
+    match stat {
+        0 => "Muscle",
+        1 => "Cardio",
+        2 => "Focus",
+        _ => "Weight",
+    }
+}
+
 static PLAYER_POSE: Mutex<Option<(PlayerPose, Instant)>> = Mutex::new(None);
 static PLAYER_CASH: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(i64::MIN);
+static PLAYER_BUCKME: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(i64::MIN);
+static RELATIONSHIP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static PHYSICAL_STATE: Mutex<Option<PhysicalState>> = Mutex::new(None);
 static SPEED_BOOST: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(1);
 static FLY_SPEED: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
 
@@ -270,6 +416,50 @@ pub fn publish_cash(dollars: Option<i64>) {
 
 pub fn player_cash() -> Option<i64> {
     Some(PLAYER_CASH.load(Relaxed)).filter(|&c| c != i64::MIN)
+}
+
+/// The player's BuckMe balance as the HLE side last counted it.
+pub fn publish_buckme(dollars: Option<i64>) {
+    PLAYER_BUCKME.store(dollars.unwrap_or(i64::MIN), Relaxed);
+}
+
+pub fn player_buckme() -> Option<i64> {
+    Some(PLAYER_BUCKME.load(Relaxed)).filter(|&c| c != i64::MIN)
+}
+
+/// Jason & Lucia's relationship as the HLE side last read it.
+pub fn publish_relationship(state: Option<RelationshipState>) {
+    let packed = match state {
+        Some(s) => {
+            (1u64 << 63)
+                | ((u64::from(s.irredeemable)) << 40)
+                | ((u64::from(s.tier.min(3))) << 32)
+                | (s.score as u32 as u64)
+        }
+        None => 0,
+    };
+    RELATIONSHIP.store(packed, Relaxed);
+}
+
+pub fn relationship() -> Option<RelationshipState> {
+    let packed = RELATIONSHIP.load(Relaxed);
+    if packed & (1u64 << 63) == 0 {
+        return None;
+    }
+    Some(RelationshipState {
+        tier: ((packed >> 32) & 0xff) as u8,
+        score: (packed & 0xffff_ffff) as u32 as i32,
+        irredeemable: ((packed >> 40) & 1) != 0,
+    })
+}
+
+/// The active character's Physical Level & Fitness stats as the HLE side last read them.
+pub fn publish_physical_state(state: PhysicalState) {
+    *PHYSICAL_STATE.lock().unwrap_or_else(|e| e.into_inner()) = Some(state);
+}
+
+pub fn physical_state() -> PhysicalState {
+    PHYSICAL_STATE.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_default()
 }
 
 /// The speed multiplier in effect (1 = off).
@@ -433,7 +623,7 @@ pub const CHEAT_VEHICLES: [(u8, &str); 8] =
 
 impl Cheat {
     /// Each kind of cheat once (parameterized variants carry default values).
-    pub const ALL: [Cheat; 26] = [
+    pub const ALL: [Cheat; 34] = [
         Cheat::Heal,
         Cheat::ClearWanted,
         Cheat::WantedUp,
@@ -457,9 +647,17 @@ impl Cheat {
         Cheat::RefreshCatalogs,
         Cheat::Teleport { x: 0, y: 0, z: 0, heading: 0 },
         Cheat::SetCash(0),
+        Cheat::SetBuckMe(0),
         Cheat::SpeedBoost(1),
         Cheat::Fly(0),
         Cheat::ResetTestState(0),
+        Cheat::SetRelationship(0),
+        Cheat::SetCharacterProfile { who: 0, score: 0 },
+        Cheat::SetPhysicalLevel { slot: 0, level: 0 },
+        Cheat::SetFitnessStat { owner: 0, stat: 0, value: 0 },
+        Cheat::InfiniteAmmo(false),
+        Cheat::AimAssist(false),
+        Cheat::OneShotMode(0),
     ];
 
     /// The cheat without its value (what availability and outcomes are
@@ -478,9 +676,17 @@ impl Cheat {
             Cheat::RemoveClothing { .. } => Cheat::RemoveClothing { hash: 0, is_outfit: false },
             Cheat::Teleport { .. } => Cheat::Teleport { x: 0, y: 0, z: 0, heading: 0 },
             Cheat::SetCash(_) => Cheat::SetCash(0),
+            Cheat::SetBuckMe(_) => Cheat::SetBuckMe(0),
             Cheat::SpeedBoost(_) => Cheat::SpeedBoost(1),
             Cheat::Fly(_) => Cheat::Fly(0),
             Cheat::ResetTestState(_) => Cheat::ResetTestState(0),
+            Cheat::SetRelationship(_) => Cheat::SetRelationship(0),
+            Cheat::SetCharacterProfile { .. } => Cheat::SetCharacterProfile { who: 0, score: 0 },
+            Cheat::SetPhysicalLevel { .. } => Cheat::SetPhysicalLevel { slot: 0, level: 0 },
+            Cheat::SetFitnessStat { .. } => Cheat::SetFitnessStat { owner: 0, stat: 0, value: 0 },
+            Cheat::InfiniteAmmo(_) => Cheat::InfiniteAmmo(false),
+            Cheat::AimAssist(_) => Cheat::AimAssist(false),
+            Cheat::OneShotMode(_) => Cheat::OneShotMode(0),
             c => c,
         }
     }
@@ -519,9 +725,17 @@ impl Cheat {
             Cheat::RefreshCatalogs => "Refresh catalogs",
             Cheat::Teleport { .. } => "Teleport",
             Cheat::SetCash(_) => "Set cash",
+            Cheat::SetBuckMe(_) => "Set BuckMe",
             Cheat::SpeedBoost(_) => "Speed multiplier",
             Cheat::Fly(_) => "Fly mode",
             Cheat::ResetTestState(_) => "Reset test state",
+            Cheat::SetRelationship(_) => "Relationship",
+            Cheat::SetCharacterProfile { .. } => "Criminal profile",
+            Cheat::SetPhysicalLevel { .. } => "Physical level",
+            Cheat::SetFitnessStat { .. } => "Fitness stat",
+            Cheat::InfiniteAmmo(_) => "Infinite ammo",
+            Cheat::AimAssist(_) => "Hard aim lock-on",
+            Cheat::OneShotMode(_) => "One-shot mode",
         }
     }
 }
@@ -551,6 +765,9 @@ static GOD_MODE: AtomicBool = AtomicBool::new(false);
 static NEVER_WANTED: AtomicBool = AtomicBool::new(false);
 static VEHICLE_GOD_MODE: AtomicBool = AtomicBool::new(false);
 static FREEZE_TIME: AtomicBool = AtomicBool::new(false);
+static INFINITE_AMMO: AtomicBool = AtomicBool::new(false);
+static AIM_ASSIST: AtomicBool = AtomicBool::new(false);
+static ONE_SHOT_MODE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 /// Live game catalogs discovered on the game thread.
 static VEHICLE_CATALOG: Mutex<Vec<VehicleEntry>> = Mutex::new(Vec::new());
 static WEATHER_CATALOG: Mutex<WeatherCatalog> = Mutex::new(WeatherCatalog {
@@ -613,6 +830,30 @@ pub fn set_freeze_time(on: bool) {
 
 pub fn freeze_time() -> bool {
     FREEZE_TIME.load(Relaxed)
+}
+
+pub fn set_infinite_ammo(on: bool) {
+    INFINITE_AMMO.store(on, Relaxed);
+}
+
+pub fn infinite_ammo() -> bool {
+    INFINITE_AMMO.load(Relaxed)
+}
+
+pub fn set_aim_assist(on: bool) {
+    AIM_ASSIST.store(on, Relaxed);
+}
+
+pub fn aim_assist() -> bool {
+    AIM_ASSIST.load(Relaxed)
+}
+
+pub fn set_one_shot_mode(mode: u8) {
+    ONE_SHOT_MODE.store(mode, Relaxed);
+}
+
+pub fn one_shot_mode() -> u8 {
+    ONE_SHOT_MODE.load(Relaxed)
 }
 
 /// Publishes the live vehicle list discovered from the game's metadata store.
@@ -818,6 +1059,21 @@ pub fn take_title_settings_request() -> Option<Vec<(&'static str, u32)>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The scores the pause menu was seen to show: Lucia at -25 Hardened and
+    /// -60 Violent, Jason at -88 Psycho, +90 Professional.
+    #[test]
+    fn character_profile_scores_name_the_tiers_seen_in_game() {
+        assert_eq!(criminal_profile_label(-25.0), "Hardened");
+        assert_eq!(criminal_profile_label(-60.0), "Violent");
+        assert_eq!(criminal_profile_label(-88.0), "Psycho");
+        assert_eq!(criminal_profile_label(90.0), "Professional");
+        for (t, &score) in CRIMINAL_PROFILE_SCORES.iter().enumerate() {
+            assert_eq!(usize::from(criminal_profile_tier(f32::from(score))), t);
+        }
+        assert_eq!(relationship_label(0), "Running on Empty");
+        assert_eq!(relationship_label(3), "Hot Together");
+    }
 
     #[test]
     fn a_section_is_replaced() {

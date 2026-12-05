@@ -1,20 +1,41 @@
+> VGLALALA's own README for ReVictory-RDNA3, kept as it is apart from the names the
+> repository never gives. Its links point inside this repository.
+
 # ReVIctory for Radeon RX 7000
+
+
+[![GitHub stars](https://img.shields.io/github/stars/VGLALALA/ReVictory-RDNA3?style=social)](https://github.com/VGLALALA/ReVictory-RDNA3/stargazers)
+[![Discord](https://img.shields.io/badge/Discord-join-5865F2?logo=discord&logoColor=white)](https://discord.gg/X35VPawd8y)
+[![QQ group](https://img.shields.io/badge/QQ%20group-711944749-12B7F5?logo=tencentqq&logoColor=white)](#community)
+
+## Community
+
+- Discord: https://discord.gg/X35VPawd8y
+- QQ group (QQ 群): **711944749**
+
+## Star history
+
+[![Star History Chart](https://api.star-history.com/svg?repos=VGLALALA/ReVictory-RDNA3&type=Date)](https://star-history.com/#VGLALALA/ReVictory-RDNA3&Date)
 
 A version of [ReVIctory](https://github.com/ReTerryDavis/ReVIctory) tuned for **AMD Radeon
 RX 7000 graphics cards** (RDNA 3: RX 7600 up to RX 7900 XTX). It runs the Xbox Series
 version of the game on a Windows PC from **your own copy** of the game.
 
-> **No game files are in this repository or its downloads.** You need your own copy of
-> the Xbox Series game, version 1.0.2.1, with its files readable on disk. This project is
-> not affiliated with or endorsed by the game's developer or publisher.
+> **No game files are in this repository or its downloads.** You need your own, legally
+> obtained copy of the Xbox Series game, version 1.0.2.1, dumped by yourself from hardware
+> you own, with its files readable on disk. Nothing here provides, links to or helps obtain
+> game files, keys or decrypted data, and copies that were not obtained lawfully are not
+> supported. This project is not affiliated with or endorsed by the game's developer,
+> publisher or the console's maker; all trademarks belong to their owners. See
+> [Legal, asset policy and takedown requests](#legal-asset-policy-and-takedown-requests).
 
 ## What to expect
 
 Measured on one PC: **Radeon RX 7900 XTX**, **Ryzen 7 9800X3D**, **32 GB RAM**, Windows 11, **4K** (`3840×2160`, AMD FSR 3.1 Balanced `2258×1270`).
 
-### Verified Locked-Coordinate A/B Benchmark (Frame Gen OFF, DLSS 5 OFF, Warmed Pipelines)
+### Verified Locked-Coordinate A/B Benchmark (Frame Gen OFF, Warmed Pipelines)
 
-2-run warmed averages at identical heavy-town coordinates (`x=-2139.20, y=-5542.18, z=5.08, heading=8.8`, locked noon clear weather, ~8,000–9,400 draws/frame, `PipeMaking=0`):
+Measured 2026-12-04 (commits `7392721` and `cd43b59`) with [`scripts\bench.ps1`](#benchmarking). 2-run warmed averages at identical heavy-town coordinates (`x=-2139.20, y=-5542.18, z=5.08, heading=8.8`, locked noon clear weather, ~8,000–9,400 draws/frame, `PipeMaking=0`):
 
 | Metric | Last-Gen `ReVictory-RDNA3` (`0dd5d54`) | Stock Upstream (`74ff043`) | **This Build (`ReVictory-RDNA3`)** | **vs Last-Gen (`0dd5d54`)** | **vs Upstream (`74ff043`)** |
 |---|---:|---:|---:|---:|---:|
@@ -49,18 +70,23 @@ Maintained by **VGLALALA** — built on **ReVIctory v0.5.0** with original **RDN
   - **PR #55 (`VICTORY_BCPACK_FAST_BC7=1`)**: BMI2 `pext` packed BC7 texture decoder (enabled by default in **Extra GPU optimizations**).
   - **PR #51 (`VICTORY_THIN_SPLIT=1`) & `VICTORY_LANE_CORE=1`**: included as opt-in switches for 12–16+ core CPUs (left off by default after locked A/B testing on an 8-core Ryzen 7 9800X3D showed they reduced `ThinStallMs` but increased game-thread CPU contention).
   - **PR #48** (BAR windows stay under VRAM residency line — fixes vanishing textures), **PR #41** (4 MiB root-view boundary fix — fixes black vehicle bodywork), and **PR #50** (FSR Native AA 100% preset).
-- **DLSS 5 Neural Rendering on AMD Radeon (RDNA 3)**:
-  - Dedicated **Settings → DLSS 5 Neural** tab in the v0.5.0 Tactical Slate launcher and live **F1** in-game controls, powered by [RedDukeDev's DLSS 5 runtime](https://github.com/RedDukeDev/dlss5-nr-amd-custom) over ZLUDA/HIP.
-  - Uses **native AMD FSR** for Super Resolution and Frame Generation and **DLSS 5 exclusively for Neural Rendering** (in-frame HDR post-upscale with full depth, motion vectors, and exposure, an `IN_FRAME_SEEN` latch that prevents HDR↔SDR menu flicker, smooth 4-frame blending, and selectable **Default / Large / Small (Fastest)** network presets).
+- **Benchmark tools**: [`scripts\bench.ps1`](#benchmarking) (saved spots, automated idle + streaming-cruise runs, log summaries) and a **Benchmark tools** section in the F1 menu's **Cheats** tab.
+
+Upscaling and frame generation on AMD cards are **AMD FSR** only (FSR 3.1 / FSR 4 and FSR
+frame generation). NVIDIA DLSS (through NVIDIA Streamline) is for NVIDIA RTX cards, as in
+upstream ([docs/README-upstream.md](README-upstream.md)). Earlier builds of this fork
+had an experimental "DLSS 5 on AMD" bridge over ZLUDA; it has been removed because it hurt
+frame times, and its DLSS 5, DLSS super resolution and DLSS-G switches no
+longer exist.
 
 ## What you need
 
 - [ ] A **Radeon RX 7000** card with a recent [AMD Software: Adrenalin](https://www.amd.com/en/support/download/drivers.html) driver.
       Other cards may work, but this version is tuned and tested for RX 7000 only.
-- [ ] **Windows 11** (Windows 10 needs Microsoft's newer Direct3D 12, see [docs/README-upstream.md](docs/README-upstream.md)).
+- [ ] **Windows 11** (Windows 10 needs Microsoft's newer Direct3D 12, see [docs/README-upstream.md](README-upstream.md)).
 - [ ] **32 GB of RAM** or more.
 - [ ] **About 15 GB free** on drive C: for caches.
-- [ ] **Your own copy of the game** (the folder that holds the title's executable).
+- [ ] **Your own copy of the game**, dumped by you from your own console and copy (the folder that holds the title's executable). This project does not provide it.
 - [ ] Recommended: **Smart Access Memory / Resizable BAR** turned on in your PC's BIOS.
 
 ## Setup, step by step
@@ -134,50 +160,57 @@ Balanced with frame generation:
   folder to go back.
 - **FSR 3** is the default because it is fast and needs nothing extra.
 
-## DLSS 5 Neural Rendering (and optional DLSS 5 SR / DLSS-G)
+## Benchmarking
 
-This build integrates NVIDIA's **DLSS 5 Neural Rendering** (`nvngx_dlssnr.dll`) — plus optional **DLSS 5 Super Resolution** (`nvngx_dlss.dll`) and **DLSS Frame Generation** (`nvngx_dlssg.dll`) — on AMD Radeon GPUs via [RedDukeDev/dlss5-nr-amd-custom](https://github.com/RedDukeDev/dlss5-nr-amd-custom) (`dlss5nr_runtime.dll` over ZLUDA/HIP).
+`scripts\bench.ps1` runs the game through `scripts\play.ps1` (same settings) and measures
+fixed places, so runs can be compared:
 
-### Recommended RX 7000 setup
-- **Super Resolution & Frame Generation**: **AMD FSR 3.1** (or **FSR 4 Lite**) + **AMD FSR Frame Generation** — 100% native Direct3D 12 with no ZLUDA/CPU sync stall.
-- **DLSS 5 Neural Rendering**: open the **DLSS 5** tab in the launcher (or press **F1** in-game):
-  - **Neural rendering scale**: **35%** or **50% (Balanced)**
-  - **Execution mode**: **Async (Low Cost)** — runs on a background thread with smooth 4-frame blending (~27–35 ms per evaluation on RX 7900 XTX)
-  - **Follow motion vectors**: **On** — runs in-frame post-upscale with full depth, motion vectors, and exposure before the HUD is drawn
+```powershell
+# Walk or drive to heavy places and press F9 to save each one
+.\scripts\bench.ps1 -Exe C:\path\to\your\title.exe -Bookmark
+# Measure every saved place: standing still, then a 67 mph streaming cruise; prints a table
+.\scripts\bench.ps1 -Exe C:\path\to\your\title.exe
+# Summarise an existing log without starting the game
+.\scripts\bench.ps1 -ParseLog
+```
 
-### How to set up the DLSS 5 runtime files
-1. Download the release package from [RedDukeDev/dlss5-nr-amd-custom](https://github.com/RedDukeDev/dlss5-nr-amd-custom).
-2. Copy its `OptiScaler\dlss5nr` folder into your game folder as `dlss5nr` next to `victory.exe` (or point to `dlss5nr_runtime.dll` using **BROWSE** on the **DLSS 5** tab).
-3. Launch `victory.exe`, open the **DLSS 5** tab, verify the inspector shows **RUNTIME DLL: Found** and **DLSS NR DLL: nvngx_dlssnr.dll ready**, and enable **Neural rendering scale**.
+Saved places are in `%LOCALAPPDATA%\ReVIctory\bench_bookmarks.toml` (`[[spot]]` entries;
+`-Config <file>` uses another file). Other options: `-Build diag|release`, `-Recomp`,
+`-Gpu <name or index>` / `-ListGpus`, `-GpuTiming`, `-Safe`, `-RayTracing`, `-More @{ ... }`.
+The switches behind it are `VICTORY_BENCH=<file>` and `VICTORY_BENCH_COORDS=1`.
 
-### Advanced environment switches
-- **DLSS 5 Neural Rendering**: `VICTORY_DLSS5=0.25..1.0`, `VICTORY_DLSS5_MODE=async|sync`, `VICTORY_DLSS5_STYLE=0|1|2`, `VICTORY_DLSS5_STRENGTH=0.0..2.0`, `VICTORY_DLSS5_FOLLOW_MOTION=0|1`, `VICTORY_DLSS5_BLEND_FRAMES=0..8`, `VICTORY_DLSS5_DIR=<path>`
-- **DLSS 5 Super Resolution** (experimental, replaces FSR via command-list split): `VICTORY_DLSS_SR=1` (or `j`/`k`/`l`/`m`), `VICTORY_DLSS_SR_PRESET=auto|j|k|l|m`, `VICTORY_DLSS_SR_SHARPNESS=0.0..1.0`
-- **DLSS Frame Generation** (experimental, replaces FSR FG): `VICTORY_DLSSG=1..5` (2x–6x), `VICTORY_DLSSG_DIR=<path>`
+The F1 menu's **Cheats** tab (turn it on in the F1 menu under *Overlay → Interface & Extra Tabs*, or
+`VICTORY_CHEATS=1`) has a **Benchmark tools** section for the same job by hand: the live
+position with *Save spot*, the saved spots with *Go*, typed teleport, speed and fly
+multipliers, an "AFK test mode" (no damage, never wanted), and *Set cash* / *Reset test
+state*. Every game function it calls is byte-checked against this game version first; a
+check that fails turns that tool off.
 
 ## In the game
 
 | Key | Does |
 |---|---|
-| **F1** | ReVIctory's menu: frame generation, frame limit, FSR, lighting, and more |
+| **F1** | ReVIctory's menu: frame generation, frame limit, FSR, lighting, cheats and benchmark tools, and more |
 | **F3** | The numbers panel: frames per second, how busy the graphics card is |
 | **F6 / F7** | Darker / brighter indirect light (the stand-in for ray-traced lighting) |
+| **F9** | Resets the lighting adjustments; with `-Bookmark` (`VICTORY_BENCH_COORDS=1`) it also saves the current place as a benchmark spot |
 
 ## The launcher's settings, explained
 
-You do not need to change anything: these are already the defaults.
+The launcher starts from upstream's defaults on a first start; the "RX 7000" column is what
+was measured best on the RX 7900 XTX above. Change them on the launcher's settings pages.
 
-| Setting | RX 7000 setting | Why |
-|---|---|---|
-| Upscaler | **FSR Balanced** (1270p to 4K) | the graphics card is what limits frames; *FSR Performance* if yours struggles |
-| FSR version | **FSR 3** | RX 7000 has no FSR 4 hardware; AMD's FSR 4 runs, but costs more |
-| Frame generation | **On** | about twice the frames on screen |
-| Frame cap | **60 fps** | |
-| Console | **Xbox Series X** | |
-| Ray-traced lighting | **Off** | halves the frame rate |
-| Fast renderer, Larger streaming limits, Software page table | **On** | |
-| Worker threads | **Auto** | never *Max* on an 8-core processor: it stutters |
-| Launch overrides | `VICTORY_CARD_AWAKE=0;VICTORY_TITLE_QUALITY=...` | the RX 7000 tweaks; leave it |
+| Setting | Default | RX 7000 setting | Why |
+|---|---|---|---|
+| Upscaler | Game's own upscaler | **FSR Balanced** (1270p to 4K) | the graphics card is what limits frames; *FSR Performance* if yours struggles |
+| FSR version | FSR 4 | **FSR 3** | RX 7000 has no FP8 units for FSR 4; AMD's FSR 4 runs, but costs more |
+| Frame generation | Off | **On** | about twice the frames on screen |
+| Frame cap | 30 fps | **60 fps** | |
+| Console | Xbox Series X | **Xbox Series X** | |
+| Ray-traced lighting | Off | **Off** | halves the frame rate |
+| Fast renderer, Larger streaming limits, Software page table, Extra GPU optimizations | On | **On** | |
+| Worker threads | Auto | **Auto** | never *Max* on an 8-core processor: it stutters |
+| Launch overrides | (empty) | (empty) | `VICTORY_CARD_AWAKE` is now off unless set to `1`, so run 10's `VICTORY_CARD_AWAKE=0` is no longer needed |
 
 ## If something goes wrong
 
@@ -201,17 +234,39 @@ cargo build --locked --release -p victory
 
 The result is `target\release\victory.exe`. Everything else about the project (scripts,
 switches, how it works, ray tracing, tools) is in the original README,
-[docs/README-upstream.md](docs/README-upstream.md).
+[docs/README-upstream.md](README-upstream.md).
 
 ## Credits
 
 This version builds on [ReVIctory](https://github.com/ReTerryDavis/ReVIctory) by
 ReTerryDavis, which builds on [VIctory](https://github.com/Marvisak/VIctory) by Marvisak
-and the forks and people its README credits ([docs/README-upstream.md](docs/README-upstream.md#credits)).
-The RX 7000 tuning and DLSS 5 integration were maintained by **VGLALALA**; the DLSS 5 runtime bridge uses [RedDukeDev/dlss5-nr-amd-custom](https://github.com/RedDukeDev/dlss5-nr-amd-custom) (MIT); the title
-watchdog switch is from a GPL-3.0 community loader (GPL-3.0).
+and the forks and people its README credits ([docs/README-upstream.md](README-upstream.md#credits)).
+The RX 7000 tuning and benchmark tools are maintained by **VGLALALA**; the title watchdog
+switch is from a GPL-3.0 community loader (GPL-3.0).
+Code ported from other projects, and the third-party files the build carries, are listed
+with their licences in [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md).
+
+## Legal, asset policy and takedown requests
+
+- **Bring your own game.** You must own the game and dump it yourself from your own
+  console. No game files (executables, archives, shaders, textures, audio, text), keys,
+  decrypted data or screenshots of the game belong in this repository or its release
+  downloads, and none will be provided on request. Requests or
+  links for game files are closed without reply.
+- **What the repository may hold** is set out in [docs/asset-policy.md](asset-policy.md)
+  and enforced by `cargo xtask policy` (run by the pre-commit hook and CI).
+- **Third-party material** (AMD FidelityFX and NVIDIA Streamline/DLSS runtime files, format
+  tables, ported code) stays under its own terms: [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md).
+- **Takedown and copyright concerns.** If you hold rights in something in this repository
+  and believe it should not be here, open an issue at
+  [github.com/VGLALALA/ReVictory-RDNA3/issues](https://github.com/VGLALALA/ReVictory-RDNA3/issues)
+  titled "Copyright / takedown request", naming the file(s) and commit(s). It will be
+  looked at promptly and, where justified, removed, including from history. You can also
+  use GitHub's own [DMCA process](https://docs.github.com/en/site-policy/content-removal-policies/dmca-takedown-policy).
 
 ## License
 
-GPL-3.0-or-later, as VIctory. See [LICENSE](LICENSE). The AMD FidelityFX files the launcher
-carries are AMD's, under the MIT licence ([docs/asset-policy.md](docs/asset-policy.md)).
+GPL-3.0-or-later, as VIctory. See [LICENSE](../LICENSE). Bundled third-party files and code
+ported from other projects keep their own licences, listed in
+[THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md); the GPL does not cover the AMD and NVIDIA
+binaries in `bin/` or the BCPack tables.

@@ -3,7 +3,7 @@
 //!
 //! Designed in the **Tactical Slate** aesthetic matching the in-game F1 & F3
 //! overlays: matte obsidian surfaces, architectural `1px` hairlines, sharp
-//! `2px` geometry, and disciplined Amber accents — full-bleed
+//! `2px` geometry, and disciplined Amber accents â€” full-bleed
 //! waterfront artwork with the embedded ReVIctory emblem on Play, a 4-column
 //! hairline telemetry strip + command bar, structured single-column AAA
 //! Settings with inline descriptions, and a dedicated Save Profiles manager.
@@ -37,8 +37,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use super::agility::{self, PromptChoice};
 use super::choices::{
-    CAPS, Choices, DLSS5_MODES, DLSS5_PRESETS, DLSS5_SCALES, DLSS5_STRENGTHS, DLSS5_STYLES,
-    INPLACE_MODES, OUTPUT_RESOLUTIONS, PROFILES, THREAD_PROFILES, extra, logical_cpus,
+    CAPS, Choices, INPLACE_MODES, OUTPUT_RESOLUTIONS, PROFILES, THREAD_PROFILES, extra, logical_cpus,
     thread_counts, threads_for,
 };
 use super::pagefile::{self, PagefileHealth, PagefileInfo};
@@ -60,7 +59,6 @@ static AGILITY_RESULT: Mutex<Option<Result<PathBuf, String>>> = Mutex::new(None)
 const MOUSE_LEAVE: u32 = 0x2a3;
 const EXE: i32 = 100;
 const EXTRA: i32 = 101;
-const DLSS5_DIR: i32 = 102;
 
 const WIDTH: i32 = 1152;
 const HEIGHT: i32 = 648;
@@ -145,7 +143,6 @@ impl Tab {
 enum SettingsSub {
     Display,
     Upscaling,
-    Dlss5,
     Engine,
     Game,
 }
@@ -181,7 +178,6 @@ enum What {
     // Settings left sub-navigation
     SubDisplay,
     SubUpscaling,
-    SubDlss5,
     SubEngine,
     SubGame,
     // Settings -> Display & Output
@@ -197,14 +193,6 @@ enum What {
     FramegenVersion,
     RayTracing,
     PcQuality,
-    // Settings -> DLSS 5 Neural Rendering (Neural Rendering only; SR & FG stay AMD FSR)
-    Dlss5Scale,
-    Dlss5Mode,
-    Dlss5Preset,
-    Dlss5Style,
-    Dlss5Strength,
-    Dlss5Motion,
-    Dlss5Browse,
     // Settings -> Engine & Memory
     PresetFast,
     Safe,
@@ -269,10 +257,6 @@ const fn upsc_row(what: What, kind: Kind, label: &'static str, y: i32, help: &'s
     Widget { what, scope: Scope::Settings(SettingsSub::Upscaling), kind, label, help, at: [260, y, 856, 52] }
 }
 
-const fn dlss5_row(what: What, kind: Kind, label: &'static str, y: i32, help: &'static str) -> Widget {
-    Widget { what, scope: Scope::Settings(SettingsSub::Dlss5), kind, label, help, at: [260, y, 856, 50] }
-}
-
 const fn eng_left(what: What, kind: Kind, label: &'static str, y: i32, h: i32, help: &'static str) -> Widget {
     Widget { what, scope: Scope::Settings(SettingsSub::Engine), kind, label, help, at: [260, y, 416, h] }
 }
@@ -281,7 +265,7 @@ const fn button(what: What, scope: Scope, label: &'static str, at: [i32; 4], hel
     Widget { what, scope, kind: Kind::Button, label, help, at }
 }
 
-const WIDGETS: [Widget; 61] = [
+const WIDGETS: [Widget; 53] = [
     // --- Global top bar (46px high, sharp hairline-separated cells) ---
     Widget { what: What::TabPlay, scope: Scope::Global, kind: Kind::Tab, label: "PLAY", help: "Hero launch hub with quick profile switch, display summary, and launch controls.", at: [192, 0, 114, 46] },
     Widget { what: What::TabSettings, scope: Scope::Global, kind: Kind::Tab, label: "SETTINGS", help: "Display, upscaling, engine tuning, shader cache, and diagnostics.", at: [306, 0, 124, 46] },
@@ -302,9 +286,8 @@ const WIDGETS: [Widget; 61] = [
     // --- Settings left navigation rail (5 clean single-column categories) ---
     Widget { what: What::SubDisplay, scope: Scope::Tab(Tab::Settings), kind: Kind::SubTab, label: "Display & Output", help: "Output resolution, Hor+ ultrawide patch, frame cap, fullscreen, and console target.", at: [0, 86, 226, 40] },
     Widget { what: What::SubUpscaling, scope: Scope::Tab(Tab::Settings), kind: Kind::SubTab, label: "Upscaling & Quality", help: "AMD FSR / NVIDIA DLSS tier, upscaler engine, frame generation, ray tracing, and PC High preset.", at: [0, 126, 226, 40] },
-    Widget { what: What::SubDlss5, scope: Scope::Tab(Tab::Settings), kind: Kind::SubTab, label: "DLSS 5 Neural", help: "NVIDIA DLSS 5 Neural Rendering on AMD GPUs via ZLUDA/HIP (Super Resolution & Frame Gen remain AMD FSR).", at: [0, 166, 226, 40] },
-    Widget { what: What::SubEngine, scope: Scope::Tab(Tab::Settings), kind: Kind::SubTab, label: "Engine & Memory", help: "Fast/Safe presets, worker threads, in-place memory, logs, pagefile, and overrides.", at: [0, 206, 226, 40] },
-    Widget { what: What::SubGame, scope: Scope::Tab(Tab::Settings), kind: Kind::SubTab, label: "Game & Cache", help: "Game executable location, startup options, shader translation, and pipeline warming.", at: [0, 246, 226, 40] },
+    Widget { what: What::SubEngine, scope: Scope::Tab(Tab::Settings), kind: Kind::SubTab, label: "Engine & Memory", help: "Fast/Safe presets, worker threads, in-place memory, logs, pagefile, and overrides.", at: [0, 166, 226, 40] },
+    Widget { what: What::SubGame, scope: Scope::Tab(Tab::Settings), kind: Kind::SubTab, label: "Game & Cache", help: "Game executable location, startup options, shader translation, and pipeline warming.", at: [0, 206, 226, 40] },
     // --- Settings -> Display & Output (Single-column AAA video-menu rows) ---
     disp_row(What::Resolution, Kind::Dropdown, "Output resolution", 106, "Game presentation resolution (default 4K, native monitor, 16:9, 16:10, 21:9, or 32:9). Non-16:9 modes automatically enable the Hor+ ultrawide patch."),
     disp_row(What::Ultrawide, Kind::Switch, "Ultrawide Hor+ patch", 164, "Removes the console 16:9 aspect-ratio snap so the camera renders true Hor+ perspective for 16:10, 21:9, and 32:9 displays without stretching."),
@@ -318,14 +301,6 @@ const WIDGETS: [Widget; 61] = [
     upsc_row(What::FramegenVersion, Kind::Dropdown, "Generated by", 266, "NVIDIA DLSS Frame Generation (2x on RTX 40+, 3x/4x Multi Frame Gen on RTX 50+ with Reflex), or AMD FSR 4 / FSR 3.1."),
     upsc_row(What::RayTracing, Kind::Switch, "Ray-traced lighting", 320, "The game's own ray-traced indirect light: better lit interiors, about a third slower."),
     upsc_row(What::PcQuality, Kind::Switch, "PC High quality preset", 374, "Applies tuned PC High quality levels (shadows, volumetrics, water, decals), small-object cull 1.35, and LOD scale 0.85 for higher native FPS."),
-    // --- Settings -> DLSS 5 Neural Rendering (Single-column rows) ---
-    dlss5_row(What::Dlss5Scale, Kind::Dropdown, "Neural rendering scale", 104, "DLSS 5 Neural Rendering internal network resolution (0.25x-1.0x). Runs in-frame after AMD FSR upscale with full HDR depth & motion vectors."),
-    dlss5_row(What::Dlss5Mode, Kind::Dropdown, "Execution mode", 156, "Async evaluates on a background GPU/HIP thread with near-zero FPS drop (recommended); Sync runs inline per frame with zero lag."),
-    dlss5_row(What::Dlss5Preset, Kind::Dropdown, "Network preset", 208, "Selects the neural model size: Default, Large (higher fidelity), or Small (fastest evaluation on RDNA 3)."),
-    dlss5_row(What::Dlss5Style, Kind::Dropdown, "Neural rendering style", 260, "Visual look of the DLSS 5 neural enhancement pass (Default, Natural, or Cinematic)."),
-    dlss5_row(What::Dlss5Strength, Kind::Dropdown, "Detail strength", 312, "Strength of neural surface & lighting detail enhancement (0.25 to 2.00; 1.00 is default)."),
-    dlss5_row(What::Dlss5Motion, Kind::Switch, "Follow motion vectors", 364, "Warps cached async neural frames using the game's motion vectors to prevent lag on moving cameras and objects."),
-    button(What::Dlss5Browse, Scope::Settings(SettingsSub::Dlss5), "BROWSE", [1004, 444, 112, 36], "Select the dlss5nr folder containing dlss5nr_runtime.dll and nvngx_dlssnr.dll (auto-detected beside victory.exe if blank)."),
     // --- Settings -> Engine & Memory (Left column: Renderer & Engine) ---
     button(What::PresetFast, Scope::Settings(SettingsSub::Engine), "FAST (REC.)", [260, 112, 140, 34], "Enables the recommended fast renderer, expanded streaming limits, software page table, and GPU optimizations."),
     button(What::Safe, Scope::Settings(SettingsSub::Engine), "SAFE MODE", [408, 112, 126, 34], "Turns newer optimizations off: the first preset to try if something goes wrong."),
@@ -608,11 +583,6 @@ fn values_for(what: What, c: &Choices, save_profiles: &[ProfileInfo]) -> (Vec<St
             (names, at)
         }
         What::Console => fixed(&["Xbox Series X", "Xbox Series S"], usize::from(c.series_s)),
-        What::Dlss5Scale => fixed(&DLSS5_SCALES.map(|(_, label)| label), c.dlss5_scale.min(DLSS5_SCALES.len() - 1)),
-        What::Dlss5Mode => fixed(&DLSS5_MODES, usize::from(c.dlss5_sync)),
-        What::Dlss5Preset => fixed(&DLSS5_PRESETS.map(|(_, label)| label), c.dlss5_preset.min(DLSS5_PRESETS.len() - 1)),
-        What::Dlss5Style => fixed(&DLSS5_STYLES.map(|(_, label)| label), c.dlss5_style.min(DLSS5_STYLES.len() - 1)),
-        What::Dlss5Strength => fixed(&DLSS5_STRENGTHS.map(|(_, label)| label), c.dlss5_strength.min(DLSS5_STRENGTHS.len() - 1)),
         What::Inplace => fixed(&INPLACE_MODES, usize::from(c.inplace.min(2))),
         What::Threads => {
             let cpus = logical_cpus();
@@ -718,11 +688,6 @@ fn choose_for(what: What, at: usize, c: &mut Choices, save_profiles: &[ProfileIn
             }
         }
         What::Console => c.series_s = at == 1,
-        What::Dlss5Scale => c.dlss5_scale = at.min(DLSS5_SCALES.len() - 1),
-        What::Dlss5Mode => c.dlss5_sync = at == 1,
-        What::Dlss5Preset => c.dlss5_preset = at.min(DLSS5_PRESETS.len() - 1),
-        What::Dlss5Style => c.dlss5_style = at.min(DLSS5_STYLES.len() - 1),
-        What::Dlss5Strength => c.dlss5_strength = at.min(DLSS5_STRENGTHS.len() - 1),
         What::Inplace => c.inplace = at.min(2) as u8,
         What::Threads => c.threads = at.min(THREAD_PROFILES.len() - 1),
         What::HomeProfile => {
@@ -761,7 +726,6 @@ fn switch_of(what: What, c: &mut Choices) -> Option<&mut bool> {
         What::GpuOpt => &mut c.gpu_opt,
         What::Prepare => &mut c.prepare,
         What::SkipIntro => &mut c.skip_intro,
-        What::Dlss5Motion => &mut c.dlss5_follow_motion,
         _ => return None,
     })
 }
@@ -774,8 +738,6 @@ fn usable(what: What, c: &Choices, cache: CacheHealth, has_progress: bool) -> bo
     match what {
         What::FsrVersion | What::Framegen => c.fsr != 0,
         What::FramegenVersion => c.fsr != 0 && c.framegen,
-        What::Dlss5Mode | What::Dlss5Preset | What::Dlss5Style | What::Dlss5Strength => c.dlss5_scale != 0,
-        What::Dlss5Motion => c.dlss5_scale != 0 && !c.dlss5_sync,
         What::Threads => c.fast,
         What::GpuSelect => !BUSY.load(Ordering::Acquire),
         What::HomeProfile | What::ProfileNew | What::ProfileDuplicate => !BUSY.load(Ordering::Acquire),
@@ -1020,7 +982,6 @@ fn sub_of(what: What) -> Option<SettingsSub> {
     match what {
         What::SubDisplay => Some(SettingsSub::Display),
         What::SubUpscaling => Some(SettingsSub::Upscaling),
-        What::SubDlss5 => Some(SettingsSub::Dlss5),
         What::SubEngine => Some(SettingsSub::Engine),
         What::SubGame => Some(SettingsSub::Game),
         _ => None,
@@ -1482,7 +1443,7 @@ fn draw_play_hub(c: &Canvas, s: &State, a: &Assets) {
 /// Crisp single-line subtitle shown directly beneath wide single-column setting rows.
 fn short_row_desc(what: What) -> Option<&'static str> {
     Some(match what {
-        What::Resolution => "Presentation resolution — non-16:9 automatically enables Hor+ ultrawide.",
+        What::Resolution => "Presentation resolution â€” non-16:9 automatically enables Hor+ ultrawide.",
         What::Ultrawide => "True Hor+ camera perspective for 16:10, 21:9, and 32:9 monitors without stretch.",
         What::Cap => "Target framerate cap; synced live with the in-game F1 overlay.",
         What::Borderless => "Borderless fullscreen window matching your desktop display.",
@@ -1493,12 +1454,6 @@ fn short_row_desc(what: What) -> Option<&'static str> {
         What::FramegenVersion => "Selects DLSS Frame Generation (2x/3x/4x + Reflex) or AMD FSR Frame Gen.",
         What::RayTracing => "Enables the title's ray-traced indirect illumination (~30% heavier GPU load).",
         What::PcQuality => "Tuned PC High quality tiers, small-object cull 1.35, and 0.85 LOD scale.",
-        What::Dlss5Scale => "DLSS 5 Neural Rendering network scale (runs post-FSR in HDR; SR & FG stay AMD FSR).",
-        What::Dlss5Mode => "Async runs on a background HIP/ZLUDA thread (~0 FPS loss); Sync runs inline.",
-        What::Dlss5Preset => "Neural model size (Small is fastest on RX 7900 XTX; Large is highest fidelity).",
-        What::Dlss5Style => "Neural tone & surface look (Default, Natural, or Cinematic).",
-        What::Dlss5Strength => "Strength of neural surface & lighting detail enhancement (1.00 = default).",
-        What::Dlss5Motion => "Warps cached async neural frames with scene motion vectors to eliminate lag.",
         What::SkipIntro => "Skips only the 4K startup intro movie.",
         What::Prepare => "Translates shaders & warms pipelines before launch.",
         _ => return None,
@@ -1521,7 +1476,7 @@ fn draw_row_switch(c: &Canvas, w: &Widget, set: bool, on: bool, hot: bool) {
         c.text(w.label, [x + 2, y, wide - 112, h], 13, if hot && on { 600 } else { 400 }, fg, LINE);
     }
 
-    // Sharp rectangular `OFF | ON` segmented toggle (`96 × 26`, 2px corner radius).
+    // Sharp rectangular `OFF | ON` segmented toggle (`96 Ã— 26`, 2px corner radius).
     let seg_w = 96;
     let seg_h = 26;
     let seg = [x + wide - seg_w, y + (h - seg_h) / 2, seg_w, seg_h];
@@ -1762,38 +1717,9 @@ fn draw_settings(c: &Canvas, s: &State) {
             let sync_note = if s.choices.dlss {
                 "NVIDIA DLSS via Streamline 2.14 active. Frame cap, upscaler profile, and frame generation stay synced with the in-game F1 drawer."
             } else {
-                "AMD FSR Super Resolution & Frame Generation stay synced live with the in-game F1 drawer. For DLSS 5 Neural Rendering on AMD GPUs, open the DLSS 5 Neural tab."
+                "AMD FSR Super Resolution & Frame Generation stay synced live with the in-game F1 drawer."
             };
             c.text(sync_note, [sync_box[0] + 16, sync_box[1] + 36, sync_box[2] - 32, 38], 12, 400, SUBTEXT, DT_WORDBREAK);
-        }
-        SettingsSub::Dlss5 => {
-            c.text("DLSS 5 NEURAL RENDERING", [260, 62, 360, 22], 12, 700, ACCENT, LINE);
-            let dir = effective_dlss5_dir(&s.choices);
-            let has_rt = dir.join("dlss5nr_runtime.dll").is_file();
-            let has_nr = dir.join("nvngx_dlssnr.dll").is_file();
-            let (st_lbl, st_col) = if has_rt && has_nr {
-                ("RUNTIME READY", GOOD)
-            } else if has_rt {
-                ("NVNGX MISSING", AMBER)
-            } else {
-                ("DLL NOT FOUND", AMBER)
-            };
-            c.slate_panel([982, 61, 134, 22], PANEL_BG_ARGB, 0xff00_0000 | st_col);
-            c.text(st_lbl, [982, 61, 134, 22], 10, 700, st_col, LINE | DT_CENTER);
-            c.line_argb(260, 94, 1116, 94, 1.0, HAIRLINE_ARGB);
-
-            // Runtime folder EDIT frame + note (below row 6 y=364..414).
-            c.text("DLSS 5 RUNTIME FOLDER (dlss5nr_runtime.dll + nvngx_dlssnr.dll)", [260, 424, 732, 16], 10, 700, DIM, LINE);
-            c.slate_panel([260, 444, 732, 36], INPUT_BG_ARGB, BORDER_CRISP_ARGB);
-
-            let note_box = [260, 492, 856, 56];
-            c.slate_panel(note_box, PANEL_BG_ARGB, HAIRLINE_ARGB);
-            c.fill_rect_argb([note_box[0], note_box[1], 2, note_box[3]], 0xff00_0000 | ACCENT);
-            let note = format!(
-                "AMD FSR handles Super Resolution & Frame Generation; DLSS 5 runs Neural Rendering only (via ZLUDA/HIP). Active folder: {}  ·  Live-tunable in-game via F1.",
-                dir.display()
-            );
-            c.text(&note, [note_box[0] + 14, note_box[1] + 10, note_box[2] - 28, 36], 11, 400, SUBTEXT, DT_WORDBREAK);
         }
         SettingsSub::Engine => {
             c.text("ENGINE & MEMORY", [260, 62, 340, 22], 12, 700, ACCENT, LINE);
@@ -2223,39 +2149,16 @@ fn again(window: HWND) {
     unsafe { InvalidateRect(window, null(), 0) };
 }
 
-fn effective_dlss5_dir(c: &Choices) -> PathBuf {
-    let trimmed = c.dlss5_dir.trim();
-    if !trimmed.is_empty() {
-        return PathBuf::from(trimmed);
-    }
-    if let std::result::Result::Ok(exe) = std::env::current_exe()
-        && let Some(dir) = exe.parent()
-    {
-        for rel in ["dlss5nr", r"OptiScaler\dlss5nr"] {
-            let p = dir.join(rel);
-            if p.join("dlss5nr_runtime.dll").is_file() {
-                return p;
-            }
-        }
-        return dir.join("dlss5nr");
-    }
-    PathBuf::from("dlss5nr")
-}
-
 fn sync_edits(window: HWND, tab: Tab, sub: SettingsSub) {
     // SAFETY: child EDIT controls of our window; only shown on the sub-tab that hosts them.
     unsafe {
         let exe = GetDlgItem(window, EXE);
         let extra = GetDlgItem(window, EXTRA);
-        let dlss5_dir = GetDlgItem(window, DLSS5_DIR);
         if !exe.is_null() {
             ShowWindow(exe, if tab == Tab::Settings && sub == SettingsSub::Game { SW_SHOW } else { SW_HIDE });
         }
         if !extra.is_null() {
             ShowWindow(extra, if tab == Tab::Settings && sub == SettingsSub::Engine { SW_SHOW } else { SW_HIDE });
-        }
-        if !dlss5_dir.is_null() {
-            ShowWindow(dlss5_dir, if tab == Tab::Settings && sub == SettingsSub::Dlss5 { SW_SHOW } else { SW_HIDE });
         }
     }
 }
@@ -2376,11 +2279,10 @@ pub(super) fn done(window: HWND, code: u32, job: Job) {
 }
 
 fn chosen(window: HWND) -> Choices {
-    let (exe, extra, dlss5_dir) = (text(window, EXE), text(window, EXTRA), text(window, DLSS5_DIR));
+    let (exe, extra) = (text(window, EXE), text(window, EXTRA));
     with(|s| {
         s.choices.exe = exe.trim().trim_matches('"').to_owned();
         s.choices.extra = extra.trim().to_owned();
-        s.choices.dlss5_dir = dlss5_dir.trim().trim_matches('"').to_owned();
         s.choices.clone()
     })
     .unwrap_or_default()
@@ -2389,35 +2291,8 @@ fn chosen(window: HWND) -> Choices {
 fn show(window: HWND, c: Choices) {
     set_text(window, EXE, &c.exe);
     set_text(window, EXTRA, &c.extra);
-    set_text(window, DLSS5_DIR, &c.dlss5_dir);
     with(|s| s.choices = c);
     again(window);
-}
-
-fn browse_dlss5(window: HWND) {
-    let mut file = vec![0u16; 1024];
-    let filter = wide("DLSS 5 runtime (dlss5nr_runtime.dll)\0dlss5nr_runtime.dll\0DLL files\0*.dll\0");
-    let mut dialog = OPENFILENAMEW {
-        lStructSize: size_of::<OPENFILENAMEW>() as u32,
-        hwndOwner: window,
-        lpstrFilter: filter.as_ptr(),
-        lpstrFile: file.as_mut_ptr(),
-        nMaxFile: file.len() as u32,
-        Flags: OFN_FILEMUSTEXIST | OFN_HIDEREADONLY | OFN_NOCHANGEDIR,
-        ..Default::default()
-    };
-    // SAFETY: a filled description whose buffers outlive the call.
-    if unsafe { GetOpenFileNameW(&mut dialog) } != 0 {
-        let n = file.iter().position(|&c| c == 0).unwrap_or(0);
-        let picked = String::from_utf16_lossy(&file[..n]);
-        let dir = Path::new(&picked)
-            .parent()
-            .map(|p| p.to_string_lossy().into_owned())
-            .unwrap_or(picked);
-        set_text(window, DLSS5_DIR, &dir);
-        with(|s| s.choices.dlss5_dir = dir);
-        again(window);
-    }
 }
 
 fn browse(window: HWND) {
@@ -2911,7 +2786,6 @@ fn open_profile_folder(window: HWND) {
 fn act(window: HWND, what: What) {
     let jobs = match what {
         What::Browse => return browse(window),
-        What::Dlss5Browse => return browse_dlss5(window),
         What::ProfileNew => {
             create_save_profile(window, false);
             return;
@@ -3335,7 +3209,6 @@ fn edits(window: HWND) {
     for (id, [x, y, w, h], size, hint) in [
         (EXE, [272, 126, 708, 18], 13, "the game's executable"),
         (EXTRA, [710, 327, 396, 18], 13, "VICTORY_NAME=value; VICTORY_OTHER=value"),
-        (DLSS5_DIR, [272, 453, 708, 18], 13, "Auto-detect (dlss5nr beside victory.exe)"),
     ] {
         // SAFETY: a control in our window, with a font for the process's life.
         unsafe {
@@ -3524,7 +3397,6 @@ mod tests {
             (Tab::Play, SettingsSub::Display, false),
             (Tab::Settings, SettingsSub::Display, false),
             (Tab::Settings, SettingsSub::Upscaling, false),
-            (Tab::Settings, SettingsSub::Dlss5, false),
             (Tab::Settings, SettingsSub::Engine, false),
             (Tab::Settings, SettingsSub::Engine, true),
             (Tab::Settings, SettingsSub::Game, false),
@@ -3555,11 +3427,6 @@ mod tests {
             What::Resolution,
             What::Cap,
             What::Console,
-            What::Dlss5Scale,
-            What::Dlss5Mode,
-            What::Dlss5Preset,
-            What::Dlss5Style,
-            What::Dlss5Strength,
             What::Inplace,
             What::Threads,
         ] {

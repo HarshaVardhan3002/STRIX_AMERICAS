@@ -290,6 +290,27 @@ fn widest(amd: bool) -> u32 {
     }
 }
 
+/// Whether `device` is an AMD RX 9000 (RDNA 4) card's, by its name.
+pub(crate) fn amd_rdna4(device: &ID3D12Device) -> bool {
+    use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory2, DXGI_CREATE_FACTORY_FLAGS, IDXGIAdapter1, IDXGIFactory4};
+    // SAFETY: plain queries.
+    unsafe {
+        CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0))
+            .and_then(|f| f.EnumAdapterByLuid::<IDXGIAdapter1>(device.GetAdapterLuid()))
+            .and_then(|a| a.GetDesc1())
+            .is_ok_and(|d| {
+                let len = d.Description.iter().position(|&c| c == 0).unwrap_or(d.Description.len());
+                d.VendorId == 0x1002 && is_rdna4_name(&String::from_utf16_lossy(&d.Description[..len]))
+            })
+    }
+}
+
+/// An RX 9060 / 9070 name ("AMD Radeon RX 9070 XT").
+pub(crate) fn is_rdna4_name(name: &str) -> bool {
+    let n = name.to_ascii_uppercase();
+    ["RX 90", "RX90"].iter().any(|p| n.contains(p))
+}
+
 /// Whether `device` is an AMD card's.
 pub(crate) fn amd(device: &ID3D12Device) -> bool {
     use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory2, DXGI_CREATE_FACTORY_FLAGS, IDXGIAdapter1, IDXGIFactory4};

@@ -166,8 +166,10 @@ pub(crate) struct CardCopy {
 /// copy was last filled from, if it is alike in all but its levels (format,
 /// flags, one 2D layer, one sample, and those levels of the same size) and
 /// it is known what it was filled from. Anything else, a texture made level
-/// by level, an XOR layout, layers or volumes among them: `None`, and the
-/// texture is uploaded whole as before.
+/// by level, layers or volumes among them: `None`, and the texture is
+/// uploaded whole as before. (The title memory the levels are detiled from is
+/// the same bytes for an XOR layout, whose pattern is in the addresses and
+/// not in them, so its levels are offered too.)
 #[allow(clippy::too_many_arguments)]
 fn card_offer(
     copy: &crate::resource::HostTexture,
@@ -191,7 +193,6 @@ fn card_offer(
             || copy.flags() & TITLE_WRITTEN_ONLY != 0
             || old.flags() & TITLE_WRITTEN_ONLY != 0
             || layout.slices != 1
-            || layout.desc.swizzle.xor()
         {
             return None;
         }
@@ -2927,8 +2928,11 @@ fn staging(resource: This, copy: &crate::resource::HostTexture, first: u32) -> O
         );
         return None;
     };
-    if layout.desc.swizzle.xor() {
-        once!(?desc, "texture contents in an XOR mode not uploaded");
+    if !layout.addressable() {
+        once!(
+            ?desc,
+            "texture contents of a layout without addressing not uploaded"
+        );
         return None;
     }
     let host = host()?;

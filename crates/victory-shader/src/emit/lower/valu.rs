@@ -457,7 +457,8 @@ impl Lower<'_> {
                 let a = s(self, 0)?;
                 int(self, a)?;
                 if guard.is_none()
-                    && Self::sdwa_dst(inst).is_none()
+                    && v.sdwa.is_none()
+                    && v.dpp.is_none()
                     && let Some(Operand::Vector { reg, .. }) = v.dst
                     && let Some(new) = inst.write(Reg::V(reg))
                 {
@@ -1047,7 +1048,8 @@ impl Lower<'_> {
                 let r = self.s.m.select(c, cond, bb, a);
                 int(self, r)?;
                 if guard.is_none()
-                    && Self::sdwa_dst(inst).is_none()
+                    && v.sdwa.is_none()
+                    && v.dpp.is_none()
                     && let (Some(p0), Some(p1)) = (p0, p1)
                     && let Some(Operand::Vector { reg, .. }) = v.dst
                     && let Some(new) = inst.write(Reg::V(reg))

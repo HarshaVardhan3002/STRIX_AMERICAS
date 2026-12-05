@@ -542,20 +542,32 @@ fn note_before(index: u32, was: u64, by: &'static str) {
     }
 }
 
-/// The shapes of the 1x1 gray stand-ins ([`neutral_of`]): a 2D texture
-/// (for 2D views and 2D array views), six slices of one (cubes and cube
-/// arrays), a 1D texture (1D views and their arrays), a 3D texture.
+/// Number of array slices in the 2D-array 1x1 gray stand-in texture
+/// ([`Stand::FlatArray`]), so `Texture2DArray` stand-ins cover up to 256
+/// slices instead of clamping to 1 while `Texture2D` keeps its 1-slice
+/// [`Stand::Flat`] backing (D3D12 requires non-array SRVs to match).
+const NEUTRAL_SLICES: u32 = 256;
+
+/// Since the start: `Texture2DArray` stand-in requests whose requested slice
+/// count exceeded [`NEUTRAL_SLICES`] and were clamped.
+static NEUTRAL_ARRAY_OVERSIZE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The shapes of the 1x1 gray stand-ins ([`neutral_of`]): a 1-slice 2D
+/// texture (for 2D views), six slices of one (cubes and cube arrays), a 1D
+/// texture (1D views and their arrays), a 3D texture, and a 256-slice 2D
+/// texture array (for 2D array views).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Stand {
     Flat = 0,
     Cube = 1,
     Line = 2,
     Volume = 3,
+    FlatArray = 4,
 }
 
-/// The stand-ins made so far, for [`HostHeap::neutral_census`]: the four
+/// The stand-ins made so far, for [`HostHeap::neutral_census`]: the five
 /// shapes with alpha 0.5, then with alpha 1 ([`standin_opaque`]).
-static NEUTRALS: [std::sync::OnceLock<Option<ID3D12Resource>>; 8] = [const { std::sync::OnceLock::new() }; 8];
+static NEUTRALS: [std::sync::OnceLock<Option<ID3D12Resource>>; 10] = [const { std::sync::OnceLock::new() }; 10];
 
 /// Whether the gray stand-in is opaque, alpha 1 (`VICTORY_STANDIN_OPAQUE`,
 /// on; `0`: alpha 0.5, as before; A/B-able).
@@ -574,7 +586,7 @@ const fn standin_opaque() -> bool {
 /// yet; made at its first use.
 fn neutral_of(stand: Stand) -> Option<&'static ID3D12Resource> {
     let opaque = standin_opaque();
-    NEUTRALS[stand as usize + 4 * usize::from(opaque)].get_or_init(|| make_neutral(stand, opaque)).as_ref()
+    NEUTRALS[stand as usize + 5 * usize::from(opaque)].get_or_init(|| make_neutral(stand, opaque)).as_ref()
 }
 
 /// The texel of the stand-in: gray, with alpha 1 if `opaque`, else 0.5.
@@ -587,10 +599,11 @@ fn make_neutral(stand: Stand, opaque: bool) -> Option<ID3D12Resource> {
     let device = &host.device;
     let (from, data) = host.upload_buffer(256)?;
     let (dimension, slices) = match stand {
-        Stand::Flat => (D3D12_RESOURCE_DIMENSION_TEXTURE2D, 1u16),
+        Stand::Flat => (D3D12_RESOURCE_DIMENSION_TEXTURE2D, 1),
         Stand::Cube => (D3D12_RESOURCE_DIMENSION_TEXTURE2D, 6),
         Stand::Line => (D3D12_RESOURCE_DIMENSION_TEXTURE1D, 1),
         Stand::Volume => (D3D12_RESOURCE_DIMENSION_TEXTURE3D, 1),
+        Stand::FlatArray => (D3D12_RESOURCE_DIMENSION_TEXTURE2D, NEUTRAL_SLICES as u16),
     };
     // SAFETY: the buffer's mapping; plain creation and recording,
     // waited for before what it names goes.
@@ -841,6 +854,19 @@ pub(crate) const fn wait_standin() -> bool {
     true
 }
 
+/// Whether `view` is an eligible title-filled texture view for a gray stand-in
+/// (rejecting explicit null `View::Shader(0, _)`, unbacked placed descriptors
+/// with address 0, and render-target/depth/UAV textures the host renders to).
+fn standin_eligible(view: &View) -> bool {
+    is_texture_view(view)
+        && match view {
+            View::Placed(_, resource, desc) => placed_address(desc) != 0 && crate::resource::placed_title_fills(resource),
+            View::Shader(0, _) => false,
+            View::Shader(resource, _) => crate::resource::title_fills(*resource as crate::object::This),
+            _ => false,
+        }
+}
+
 /// Whether a slot of `view` that would show nothing shows the gray stand-in
 /// ([`wait_standin`]): a view of a texture the title fills. Not
 /// - the title's own null view (resource 0): zeros are what it asked for;
@@ -853,12 +879,7 @@ pub(crate) const fn wait_standin() -> bool {
 /// - a view whose format is not a picture's ([`gray_fits`]) or that no gray
 ///   texture has the shape of: [`neutral_for`] says so itself.
 fn waits_gray(view: &View) -> bool {
-    wait_standin() && is_texture_view(view) && match view {
-        View::Placed(_, _, desc) => placed_address(desc) != 0,
-        View::Shader(0, _) => false,
-        View::Shader(resource, _) => crate::resource::title_fills(*resource as crate::object::This),
-        _ => false,
-    }
+    wait_standin() && standin_eligible(view)
 }
 
 /// Whether only views of pictures get the gray stand-in, and data a shader
@@ -1242,138 +1263,293 @@ fn null_others_text() -> String {
 fn default_kinds() -> bool {
     crate::toggled!("VICTORY_DEFAULT_STANDIN")
 }
-/// Makes the descriptor of a gray stand-in ([`neutral_of`]) for a slot of
-/// `view` at `at`, of the view's dimension (2D textures and arrays; with
-/// [`neutral_kinds`] 1D, 3D and cubes too, but no integer view); else a null
-/// one of its kind.
-fn neutral_for(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) -> Option<ID3D12Resource> {
+/// Whether host DXGI `format` is a depth, stencil, or depth-plane typeless format.
+fn is_depth_or_stencil_format(format: u32) -> bool {
+    matches!(
+        DXGI_FORMAT(format as i32),
+        DXGI_FORMAT_R32G8X24_TYPELESS
+            | DXGI_FORMAT_D32_FLOAT_S8X24_UINT
+            | DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS
+            | DXGI_FORMAT_X32_TYPELESS_G8X24_UINT
+            | DXGI_FORMAT_D32_FLOAT
+            | DXGI_FORMAT_R24G8_TYPELESS
+            | DXGI_FORMAT_D24_UNORM_S8_UINT
+            | DXGI_FORMAT_R24_UNORM_X8_TYPELESS
+            | DXGI_FORMAT_X24_TYPELESS_G8_UINT
+            | DXGI_FORMAT_D16_UNORM
+    )
+}
+
+/// Pure-CPU input describing a candidate SRV for [`plan_standin`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct StandinInput {
+    eligible: bool,
+    resource_is_depth: bool,
+    pc_format: u32,
+    dimension: u32,
+    requested_array_size: u32,
+    kinds: bool,
+    pictures_only: bool,
+}
+
+/// Pure-CPU stand-in SRV plan returned by [`plan_standin`].
+#[derive(Clone, Copy)]
+struct StandinPlan {
+    stand: Stand,
+    desc: D3D12_SHADER_RESOURCE_VIEW_DESC,
+    oversize: bool,
+}
+
+impl std::fmt::Debug for StandinPlan {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StandinPlan")
+            .field("stand", &self.stand)
+            .field("view_dimension", &self.desc.ViewDimension)
+            .field("format", &self.desc.Format)
+            .field("oversize", &self.oversize)
+            .finish()
+    }
+}
+
+/// Why [`plan_standin`] declined a gray stand-in and fell back to a raw null view.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StandinReject {
+    Ineligible,
+    Integer,
+    Multisampled,
+    DataOrDepth,
+    UnsupportedDimension,
+}
+
+/// Pure, non-recursive planner deciding whether a candidate SRV gets a gray
+/// stand-in (and with what [`Stand`] + `D3D12_SHADER_RESOURCE_VIEW_DESC`), or
+/// falls back to a raw null view.
+fn plan_standin(input: StandinInput) -> Result<StandinPlan, StandinReject> {
     const TEXTURE1D: u32 = 2;
     const TEXTURE1D_ARRAY: u32 = 3;
     const TEXTURE2D: u32 = 4;
     const TEXTURE2D_ARRAY: u32 = 5;
+    const TEXTURE2DMS: u32 = 6;
+    const TEXTURE2DMS_ARRAY: u32 = 7;
     const TEXTURE3D: u32 = 8;
     const TEXTURECUBE: u32 = 9;
     const TEXTURECUBE_ARRAY: u32 = 10;
-    let (format, dimension) = match view {
-        View::Shader(_, Some(desc)) => (desc[0], desc[1]),
-        View::Placed(false, resource, desc) if resource[0] != 1 => (desc[0], desc[1]),
-        // A view with no description shows its whole texture: of the
-        // texture's dimension (`default_kinds`).
-        View::Shader(resource, None) if default_kinds() => {
-            crate::resource::default_view_kind(*resource as crate::object::This).unwrap_or((0, 0))
-        }
-        _ => (0, 0),
-    };
-    let kinds = neutral_kinds();
-    let integer = kinds && integer_format(crate::resource::pc_format(format));
-    let data = !integer && standin_pictures() && !gray_fits(crate::resource::pc_format(format));
+
+    if !input.eligible {
+        return Err(StandinReject::Ineligible);
+    }
+    if input.kinds && integer_format(input.pc_format) {
+        return Err(StandinReject::Integer);
+    }
+    if input.resource_is_depth
+        || is_depth_or_stencil_format(input.pc_format)
+        || (input.pictures_only && !gray_fits(input.pc_format))
+    {
+        return Err(StandinReject::DataOrDepth);
+    }
     let srv = |dimension, anonymous| D3D12_SHADER_RESOURCE_VIEW_DESC {
         Format: DXGI_FORMAT_R8G8B8A8_UNORM,
         ViewDimension: dimension,
         Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
         Anonymous: anonymous,
     };
-    let (stand, desc) = match dimension {
-        _ if integer || data => (None, None),
-        TEXTURE2D => (
-            Some(Stand::Flat),
-            Some(srv(
+    match input.dimension {
+        TEXTURE2D => Ok(StandinPlan {
+            stand: Stand::Flat,
+            desc: srv(
                 D3D12_SRV_DIMENSION_TEXTURE2D,
                 D3D12_SHADER_RESOURCE_VIEW_DESC_0 { Texture2D: D3D12_TEX2D_SRV { MipLevels: 1, ..Default::default() } },
-            )),
-        ),
-        TEXTURE2D_ARRAY => (
-            Some(Stand::Flat),
-            Some(srv(
-                D3D12_SRV_DIMENSION_TEXTURE2DARRAY,
-                D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
-                    Texture2DArray: D3D12_TEX2D_ARRAY_SRV { MipLevels: 1, ArraySize: 1, ..Default::default() },
-                },
-            )),
-        ),
-        TEXTURE1D if kinds => (
-            Some(Stand::Line),
-            Some(srv(
+            ),
+            oversize: false,
+        }),
+        TEXTURE2D_ARRAY => {
+            let oversize = input.requested_array_size > NEUTRAL_SLICES;
+            let array_size = input.requested_array_size.clamp(1, NEUTRAL_SLICES);
+            Ok(StandinPlan {
+                stand: Stand::FlatArray,
+                desc: srv(
+                    D3D12_SRV_DIMENSION_TEXTURE2DARRAY,
+                    D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
+                        Texture2DArray: D3D12_TEX2D_ARRAY_SRV {
+                            MostDetailedMip: 0,
+                            MipLevels: 1,
+                            FirstArraySlice: 0,
+                            ArraySize: array_size,
+                            ..Default::default()
+                        },
+                    },
+                ),
+                oversize,
+            })
+        }
+        TEXTURE1D if input.kinds => Ok(StandinPlan {
+            stand: Stand::Line,
+            desc: srv(
                 D3D12_SRV_DIMENSION_TEXTURE1D,
                 D3D12_SHADER_RESOURCE_VIEW_DESC_0 { Texture1D: D3D12_TEX1D_SRV { MipLevels: 1, ..Default::default() } },
-            )),
-        ),
-        TEXTURE1D_ARRAY if kinds => (
-            Some(Stand::Line),
-            Some(srv(
+            ),
+            oversize: false,
+        }),
+        TEXTURE1D_ARRAY if input.kinds => Ok(StandinPlan {
+            stand: Stand::Line,
+            desc: srv(
                 D3D12_SRV_DIMENSION_TEXTURE1DARRAY,
                 D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
                     Texture1DArray: D3D12_TEX1D_ARRAY_SRV { MipLevels: 1, ArraySize: 1, ..Default::default() },
                 },
-            )),
-        ),
-        TEXTURE3D if kinds => (
-            Some(Stand::Volume),
-            Some(srv(
+            ),
+            oversize: false,
+        }),
+        TEXTURE3D if input.kinds => Ok(StandinPlan {
+            stand: Stand::Volume,
+            desc: srv(
                 D3D12_SRV_DIMENSION_TEXTURE3D,
                 D3D12_SHADER_RESOURCE_VIEW_DESC_0 { Texture3D: D3D12_TEX3D_SRV { MipLevels: 1, ..Default::default() } },
-            )),
-        ),
-        TEXTURECUBE if kinds => (
-            Some(Stand::Cube),
-            Some(srv(
+            ),
+            oversize: false,
+        }),
+        TEXTURECUBE if input.kinds => Ok(StandinPlan {
+            stand: Stand::Cube,
+            desc: srv(
                 D3D12_SRV_DIMENSION_TEXTURECUBE,
                 D3D12_SHADER_RESOURCE_VIEW_DESC_0 { TextureCube: D3D12_TEXCUBE_SRV { MipLevels: 1, ..Default::default() } },
-            )),
-        ),
-        TEXTURECUBE_ARRAY if kinds => (
-            Some(Stand::Cube),
-            Some(srv(
+            ),
+            oversize: false,
+        }),
+        TEXTURECUBE_ARRAY if input.kinds => Ok(StandinPlan {
+            stand: Stand::Cube,
+            desc: srv(
                 D3D12_SRV_DIMENSION_TEXTURECUBEARRAY,
                 D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
                     TextureCubeArray: D3D12_TEXCUBE_ARRAY_SRV { MipLevels: 1, NumCubes: 1, ..Default::default() },
                 },
-            )),
-        ),
-        _ => (None, None),
-    };
-    let (Some(stand), Some(desc)) = (stand, desc) else {
-        NEUTRAL[2].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        const MULTISAMPLED: [u32; 2] = [6, 7];
-        let why = match (view, dimension) {
-            _ if integer => 0,
-            _ if data => 4,
-            (_, d) if MULTISAMPLED.contains(&d) => 1,
-            (View::Shader(_, None), _) => 2,
-            _ => 3,
-        };
-        NULL_KINDS[why].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        if why == 3 {
-            null_other(view, dimension);
-        }
-        // The CPU occlusion image: far, not 0 ([`OCCLUSION_SIZE`]).
-        if why == 4 && is_occlusion_image(view, crate::resource::pc_format(format), dimension) {
-            let far = if crate::live::OCCLUSION_FAR.get() { far_occlusion().zip(host()) } else { None };
-            note_occlusion_null(far.is_some());
-            if let Some((texture, host)) = far {
-                let desc = D3D12_SHADER_RESOURCE_VIEW_DESC {
-                    Format: DXGI_FORMAT_R32_FLOAT,
-                    ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2D,
-                    Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
-                    Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
-                        Texture2D: D3D12_TEX2D_SRV { MipLevels: 1, ..Default::default() },
-                    },
-                };
-                // SAFETY: a slot of our heap, a live texture.
-                unsafe { host.device.CreateShaderResourceView(texture, Some(&desc), at) };
-                return Some(texture.clone());
+            ),
+            oversize: false,
+        }),
+        TEXTURE2DMS | TEXTURE2DMS_ARRAY => Err(StandinReject::Multisampled),
+        _ => Err(StandinReject::UnsupportedDimension),
+    }
+}
+
+/// Builds a [`StandinInput`] from `view`, enforcing title-filled/backed-address
+/// eligibility on real resources (`r != 0` and placed descriptors).
+/// Synthetic `View::Shader(0, Some(desc))` inputs are accepted here only for
+/// direct [`neutral_for`] descriptor-shape unit tests; all production callers
+/// gate explicit null `View::Shader(0, _)` via [`standin_eligible`].
+/// Returns `None` for non-texture, buffer, UAV, CBV, sampler, or `Shader(0, None)` views.
+fn standin_input_for(view: &View) -> Option<StandinInput> {
+    let is_buffer = |r: usize| crate::resource::buffer_bytes(r as crate::object::This).is_some();
+    let (eligible, resource_is_depth, format, dimension, requested_array_size) = match view {
+        View::Shader(0, None) => return None,
+        View::Shader(0, Some(desc)) => {
+            if desc[1] == 1 {
+                return None;
             }
+            (true, false, desc[0], desc[1], desc[7])
         }
-        null_for(view, at);
+        View::Shader(r, Some(desc)) => {
+            if is_buffer(*r) || desc[1] == 1 {
+                return None;
+            }
+            let this = *r as crate::object::This;
+            let eligible = crate::resource::title_fills(this);
+            let is_depth = crate::resource::is_depth(this);
+            (eligible, is_depth, desc[0], desc[1], desc[7])
+        }
+        View::Shader(r, None) if default_kinds() => {
+            if is_buffer(*r) {
+                return None;
+            }
+            let this = *r as crate::object::This;
+            let eligible = crate::resource::title_fills(this);
+            let (format, dimension) = crate::resource::default_view_kind(this).unwrap_or((0, 0));
+            let slices = crate::resource::texture_array_size(this);
+            (eligible, crate::resource::is_depth(this), format, dimension, slices)
+        }
+        View::Placed(false, resource, desc) if resource[0] != 1 => {
+            if desc[1] == 1 {
+                return None;
+            }
+            let eligible = placed_address(desc) != 0 && crate::resource::placed_title_fills(resource);
+            (eligible, crate::resource::placed_is_depth(resource), desc[0], desc[1], desc[7])
+        }
+        _ => return None,
+    };
+    Some(StandinInput {
+        eligible,
+        resource_is_depth,
+        pc_format: crate::resource::pc_format(format),
+        dimension,
+        requested_array_size,
+        kinds: neutral_kinds(),
+        pictures_only: standin_pictures(),
+    })
+}
+
+/// Writes the planned gray stand-in SRV to `at` using the `'static` backing
+/// texture in `NEUTRALS`. Never calls `null_for` or `neutral_for`.
+fn write_standin(plan: StandinPlan, at: D3D12_CPU_DESCRIPTOR_HANDLE) -> Option<ID3D12Resource> {
+    if plan.oversize {
+        NEUTRAL_ARRAY_OVERSIZE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+    let (Some(texture), Some(host)) = (neutral_of(plan.stand), host()) else {
         return None;
     };
-    let (Some(texture), Some(host)) = (neutral_of(stand), host()) else {
-        null_for(view, at);
-        return None;
-    };
-    // SAFETY: a slot of our heap, a live texture.
-    unsafe { host.device.CreateShaderResourceView(texture, Some(&desc), at) };
+    // SAFETY: a slot of our heap, a live `'static` stand-in texture in `NEUTRALS`.
+    unsafe { host.device.CreateShaderResourceView(texture, Some(&plan.desc), at) };
     Some(texture.clone())
+}
+
+/// Makes the descriptor of a gray stand-in ([`neutral_of`]) for a slot of
+/// `view` at `at`, of the view's dimension (2D textures and arrays; with
+/// [`neutral_kinds`] 1D, 3D and cubes too, but no integer view); else a raw
+/// null one of its kind (never recursing into [`null_for`]).
+fn neutral_for(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) -> Option<ID3D12Resource> {
+    let input = standin_input_for(view);
+    match input.map(plan_standin) {
+        Some(Ok(plan)) => {
+            if let Some(texture) = write_standin(plan, at) {
+                return Some(texture);
+            }
+            write_raw_null(view, at);
+            None
+        }
+        other => {
+            NEUTRAL[2].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let (pc_format, dimension) = input.map_or((0, 0), |i| (i.pc_format, i.dimension));
+            let why = match other {
+                Some(Err(StandinReject::Integer)) => 0,
+                Some(Err(StandinReject::Multisampled)) => 1,
+                Some(Err(StandinReject::DataOrDepth)) => 4,
+                _ if matches!(view, View::Shader(_, None)) => 2,
+                _ => 3,
+            };
+            NULL_KINDS[why].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if why == 3 {
+                null_other(view, dimension);
+            }
+            // The CPU occlusion image: far, not 0 ([`OCCLUSION_SIZE`]).
+            if why == 4 && is_occlusion_image(view, pc_format, dimension) {
+                let far = if crate::live::OCCLUSION_FAR.get() { far_occlusion().zip(host()) } else { None };
+                note_occlusion_null(far.is_some());
+                if let Some((texture, host)) = far {
+                    let desc = D3D12_SHADER_RESOURCE_VIEW_DESC {
+                        Format: DXGI_FORMAT_R32_FLOAT,
+                        ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2D,
+                        Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+                        Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
+                            Texture2D: D3D12_TEX2D_SRV { MipLevels: 1, ..Default::default() },
+                        },
+                    };
+                    // SAFETY: a slot of our heap, a live texture.
+                    unsafe { host.device.CreateShaderResourceView(texture, Some(&desc), at) };
+                    return Some(texture.clone());
+                }
+            }
+            write_raw_null(view, at);
+            None
+        }
+    }
 }
 
 /// Whether a slot written with a view of another texture of the same kind
@@ -6536,8 +6712,8 @@ impl HostHeap {
             // black.)
             let standin = !made
                 && !self.sampler
-                && is_texture_view(&view)
-                && (waits_gray(&view)
+                && standin_eligible(&view)
+                && (wait_standin()
                     || later
                         && shown_standin()
                         && shown != 0
@@ -8347,9 +8523,13 @@ fn make_twinned(
                 // and has memory, if the title's view starts before it (a
                 // level without memory reads zeros: a black texture). The
                 // title's own view mostly starts there already.
-                if let Some(first) = crate::resource::first_shown(resource)
-                    && first > 0
-                {
+                // Levels on demand (`crate::tiles`) and partly mapped placed
+                // textures (`VICTORY_PARTLY_CLAMP`): clamp to whichever starts
+                // at a coarser level so unmapped levels do not read as black.
+                let first = crate::resource::first_shown(resource)
+                    .unwrap_or(0)
+                    .max(crate::resource::partly_shown(resource));
+                if first > 0 {
                     // SAFETY: a live resource.
                     let own = unsafe { texture.GetDesc() };
                     // The texture's own view (the title gave none): all of it.
@@ -8981,8 +9161,15 @@ pub(crate) fn placed_texture(view: &View) -> Option<View> {
 
 /// A null view of the kind `view` is, for a slot whose view the host
 /// cannot make: unordered access (to a buffer or a 2D texture) or a shader
-/// view. Writes to it are dropped, reads give zeros.
+/// view. Writes a raw null view whose writes are dropped and reads give zeros
+/// (eligible title-filled color SRVs go through [`neutral_for`] via [`waits_gray`]).
 fn null_for(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) {
+    write_raw_null(view, at);
+}
+
+/// Raw null descriptor writer (never writes a gray stand-in and never calls
+/// [`neutral_for`] or [`null_for`]).
+fn write_raw_null(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) {
     let Some(host) = host() else { return };
     let is_buffer = |r: &usize| crate::resource::buffer_bytes(*r as crate::object::This).is_some();
     // Unordered views: whether a buffer, and the title's view dimension.
@@ -9218,6 +9405,294 @@ fn null_view_made(at: D3D12_CPU_DESCRIPTOR_HANDLE) {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod standin_tests {
+    use super::*;
+
+    fn placed_tex_resource(format: u32, flags: u32) -> [u32; 14] {
+        // ResourceDesc layout (56 bytes = 14 u32s):
+        // word 0: dimension (3 = TEXTURE2D)
+        // word 8: format
+        // word 9: sample_count (1)
+        // word 12: flags
+        let mut r = [0u32; 14];
+        r[0] = 3; // TEXTURE2D
+        r[4] = 64; // width low
+        r[6] = 64; // height
+        r[7] = (1 << 16) | 1; // mip_levels=1, depth_or_array_size=1
+        r[8] = format;
+        r[9] = 1; // sample_count
+        r[12] = flags;
+        r
+    }
+
+    fn placed_srv_desc(format: u32, dimension: u32, array_size: u32, address: u64) -> [u32; 16] {
+        let mut d = [0u32; 16];
+        d[0] = format;
+        d[1] = dimension;
+        d[5] = 1; // MipLevels
+        d[6] = 3; // non-zero FirstArraySlice to verify normalization to 0
+        d[7] = array_size;
+        d[10] = address as u32;
+        d[11] = (address >> 32) as u32;
+        d
+    }
+
+    #[test]
+    fn plan_standin_bc7_2d_and_2d_array_clamping() {
+        let bc7 = DXGI_FORMAT_BC7_UNORM.0 as u32; // format 98
+        assert_eq!(bc7, 98);
+
+        // 2D BC7 -> Stand::Flat, 1 slice, non-oversize.
+        let plan_2d = plan_standin(StandinInput {
+            eligible: true,
+            resource_is_depth: false,
+            pc_format: bc7,
+            dimension: 4, // TEXTURE2D
+            requested_array_size: 1,
+            kinds: true,
+            pictures_only: true,
+        })
+        .expect("BC7 2D should get flat stand-in");
+        assert_eq!(plan_2d.stand, Stand::Flat);
+        assert!(!plan_2d.oversize);
+        assert_eq!(plan_2d.desc.ViewDimension, D3D12_SRV_DIMENSION_TEXTURE2D);
+        assert_eq!(plan_2d.desc.Format, DXGI_FORMAT_R8G8B8A8_UNORM);
+
+        // 2DArray slice clamping: 0->1, 1->1, 64->64, 256->256, 4095->256+oversize.
+        for (requested, expected, expected_oversize) in [
+            (0u32, 1u32, false),
+            (1, 1, false),
+            (64, 64, false),
+            (256, 256, false),
+            (4095, NEUTRAL_SLICES, true),
+        ] {
+            let plan = plan_standin(StandinInput {
+                eligible: true,
+                resource_is_depth: false,
+                pc_format: bc7,
+                dimension: 5, // TEXTURE2D_ARRAY
+                requested_array_size: requested,
+                kinds: true,
+                pictures_only: true,
+            })
+            .expect("BC7 2DArray should get flat array stand-in");
+            assert_eq!(plan.stand, Stand::FlatArray);
+            assert_eq!(plan.oversize, expected_oversize, "requested={requested}");
+            assert_eq!(plan.desc.ViewDimension, D3D12_SRV_DIMENSION_TEXTURE2DARRAY);
+            // SAFETY: ViewDimension is TEXTURE2DARRAY.
+            let arr = unsafe { plan.desc.Anonymous.Texture2DArray };
+            assert_eq!(arr.FirstArraySlice, 0);
+            assert_eq!(arr.ArraySize, expected, "requested={requested}");
+            assert_eq!(arr.MipLevels, 1);
+        }
+    }
+
+    #[test]
+    fn plan_standin_exclusions_fall_back_to_raw_null() {
+        // Typed uint / sint formats -> Integer rejection.
+        for fmt in [
+            DXGI_FORMAT_R32_UINT,
+            DXGI_FORMAT_R32_SINT,
+            DXGI_FORMAT_R8G8B8A8_UINT,
+            DXGI_FORMAT_R16G16_SINT,
+        ] {
+            assert_eq!(
+                plan_standin(StandinInput {
+                    eligible: true,
+                    resource_is_depth: false,
+                    pc_format: fmt.0 as u32,
+                    dimension: 4,
+                    requested_array_size: 1,
+                    kinds: true,
+                    pictures_only: true,
+                })
+                .unwrap_err(),
+                StandinReject::Integer
+            );
+        }
+
+        // Depth/stencil formats -> DataOrDepth rejection (even when pictures_only is false).
+        for fmt in [
+            DXGI_FORMAT_D32_FLOAT,
+            DXGI_FORMAT_D24_UNORM_S8_UINT,
+            DXGI_FORMAT_D16_UNORM,
+            DXGI_FORMAT_D32_FLOAT_S8X24_UINT,
+            DXGI_FORMAT_R24_UNORM_X8_TYPELESS,
+            DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS,
+        ] {
+            assert_eq!(
+                plan_standin(StandinInput {
+                    eligible: true,
+                    resource_is_depth: false,
+                    pc_format: fmt.0 as u32,
+                    dimension: 4,
+                    requested_array_size: 1,
+                    kinds: true,
+                    pictures_only: false,
+                })
+                .unwrap_err(),
+                StandinReject::DataOrDepth
+            );
+        }
+
+        // Depth-backed color alias (color SRV format on a depth-backed resource) -> DataOrDepth.
+        let depth_res = placed_tex_resource(DXGI_FORMAT_R32_TYPELESS.0 as u32, 0x2);
+        let color_srv = placed_srv_desc(DXGI_FORMAT_R8G8B8A8_UNORM.0 as u32, 4, 1, 0x1000);
+        let alias_view = View::Placed(false, depth_res, color_srv);
+        let alias_input = standin_input_for(&alias_view).expect("placed texture builds input");
+        assert!(alias_input.resource_is_depth);
+        assert_eq!(plan_standin(alias_input).unwrap_err(), StandinReject::Ineligible);
+        // Even if flags == 0 (typeless depth format only), resource_is_depth still blocks stand-in.
+        let depth_fmt_only = placed_tex_resource(DXGI_FORMAT_R24G8_TYPELESS.0 as u32, 0);
+        let alias_fmt_view = View::Placed(false, depth_fmt_only, color_srv);
+        let alias_fmt_input = standin_input_for(&alias_fmt_view).expect("placed texture builds input");
+        assert!(alias_fmt_input.resource_is_depth);
+        assert_eq!(plan_standin(alias_fmt_input).unwrap_err(), StandinReject::DataOrDepth);
+
+        // UAV views -> None (raw null).
+        assert!(standin_input_for(&View::Unordered(0, 0, Some([98, 4, 0, 0, 0, 1, 0, 1, 0, 0]))).is_none());
+        let ok_res = placed_tex_resource(DXGI_FORMAT_BC7_UNORM.0 as u32, 0);
+        let ok_srv = placed_srv_desc(DXGI_FORMAT_BC7_UNORM.0 as u32, 4, 1, 0x1000);
+        assert!(standin_input_for(&View::Placed(true, ok_res, ok_srv)).is_none());
+
+        // Buffer views -> None (raw null).
+        let mut buf_res = ok_res;
+        buf_res[0] = 1; // BUFFER
+        assert!(standin_input_for(&View::Placed(false, buf_res, ok_srv)).is_none());
+        let buf_srv = placed_srv_desc(DXGI_FORMAT_R32_TYPELESS.0 as u32, 1, 1, 0x1000);
+        assert!(standin_input_for(&View::Placed(false, ok_res, buf_srv)).is_none());
+
+        // Explicit intentional null View::Shader(0, _) -> ineligible at production boundaries;
+        // Shader(0, None) also returns None from standin_input_for.
+        assert!(!standin_eligible(&View::Shader(0, Some([98, 4, 0, 0, 0, 1, 0, 1, 0, 0]))));
+        assert!(!waits_gray(&View::Shader(0, Some([98, 4, 0, 0, 0, 1, 0, 1, 0, 0]))));
+        assert!(standin_input_for(&View::Shader(0, None)).is_none());
+
+        // Non-title-filled render target (ALLOW_RENDER_TARGET = 0x1) -> Ineligible.
+        let rt_res = placed_tex_resource(DXGI_FORMAT_R8G8B8A8_UNORM.0 as u32, 0x1);
+        let rt_view = View::Placed(false, rt_res, color_srv);
+        assert!(!waits_gray(&rt_view));
+        let rt_input = standin_input_for(&rt_view).expect("placed RT builds input");
+        assert!(!rt_input.eligible);
+        assert_eq!(plan_standin(rt_input).unwrap_err(), StandinReject::Ineligible);
+
+        // Placed view with address 0 (unbacked) -> Ineligible.
+        let zero_addr_srv = placed_srv_desc(DXGI_FORMAT_BC7_UNORM.0 as u32, 4, 1, 0);
+        let zero_addr_view = View::Placed(false, ok_res, zero_addr_srv);
+        assert!(!waits_gray(&zero_addr_view));
+        let zero_addr_input = standin_input_for(&zero_addr_view).unwrap();
+        assert!(!zero_addr_input.eligible);
+        assert_eq!(plan_standin(zero_addr_input).unwrap_err(), StandinReject::Ineligible);
+    }
+
+    #[test]
+    fn preserves_opaque_gray_shapes_and_non_recursion() {
+        // Opaque gray bytes preserved.
+        assert!(standin_opaque());
+        assert_eq!(standin_texel(standin_opaque()), [0x80, 0x80, 0x80, 0xff]);
+        assert_eq!(standin_texel(false), [0x80, 0x80, 0x80, 0x80]);
+
+        // Cube, CubeArray, 1D, 1DArray, 3D shapes preserved; MSAA rejected.
+        let rgba = DXGI_FORMAT_R8G8B8A8_UNORM.0 as u32;
+        for (dim, expected_stand, expected_srv_dim) in [
+            (2u32, Stand::Line, D3D12_SRV_DIMENSION_TEXTURE1D),
+            (3, Stand::Line, D3D12_SRV_DIMENSION_TEXTURE1DARRAY),
+            (8, Stand::Volume, D3D12_SRV_DIMENSION_TEXTURE3D),
+            (9, Stand::Cube, D3D12_SRV_DIMENSION_TEXTURECUBE),
+            (10, Stand::Cube, D3D12_SRV_DIMENSION_TEXTURECUBEARRAY),
+        ] {
+            let plan = plan_standin(StandinInput {
+                eligible: true,
+                resource_is_depth: false,
+                pc_format: rgba,
+                dimension: dim,
+                requested_array_size: 4,
+                kinds: true,
+                pictures_only: true,
+            })
+            .expect("shape should be supported");
+            assert_eq!(plan.stand, expected_stand);
+            assert_eq!(plan.desc.ViewDimension, expected_srv_dim);
+        }
+        for msaa_dim in [6u32, 7] {
+            assert_eq!(
+                plan_standin(StandinInput {
+                    eligible: true,
+                    resource_is_depth: false,
+                    pc_format: rgba,
+                    dimension: msaa_dim,
+                    requested_array_size: 1,
+                    kinds: true,
+                    pictures_only: true,
+                })
+                .unwrap_err(),
+                StandinReject::Multisampled
+            );
+        }
+
+        // Placed 2DArray stand-in extracts desc[7] and normalizes FirstArraySlice to 0.
+        let ok_res = placed_tex_resource(DXGI_FORMAT_BC7_UNORM.0 as u32, 0);
+        let arr64_srv = placed_srv_desc(DXGI_FORMAT_BC7_UNORM.0 as u32, 5, 64, 0x2000);
+        let arr64_view = View::Placed(false, ok_res, arr64_srv);
+        let arr64_plan = plan_standin(standin_input_for(&arr64_view).unwrap()).unwrap();
+        assert_eq!(arr64_plan.stand, Stand::FlatArray);
+        assert!(!arr64_plan.oversize);
+        // SAFETY: ViewDimension is TEXTURE2DARRAY.
+        let arr64_desc = unsafe { arr64_plan.desc.Anonymous.Texture2DArray };
+        assert_eq!(arr64_desc.FirstArraySlice, 0);
+        assert_eq!(arr64_desc.ArraySize, 64);
+
+        // Non-recursion & D3D12 backing-shape invariant:
+        // - Stand::Flat (2D) has DepthOrArraySize == 1;
+        // - Stand::FlatArray (2DArray) has DepthOrArraySize == NEUTRAL_SLICES (256);
+        // - explicit View::Shader(0, _) and non-title-filled/unbacked views get None from neutral_for.
+        if let Some(host) = host() {
+            // SAFETY: plain CPU-only 1-descriptor heap creation for testing.
+            unsafe {
+                let heap: ID3D12DescriptorHeap = host
+                    .device
+                    .CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
+                        Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+                        NumDescriptors: 1,
+                        ..Default::default()
+                    })
+                    .unwrap();
+                let at = heap.GetCPUDescriptorHandleForHeapStart();
+                let flat_srv = placed_srv_desc(DXGI_FORMAT_BC7_UNORM.0 as u32, 4, 1, 0x2000);
+                let flat_view = View::Placed(false, ok_res, flat_srv);
+                let flat_stood = neutral_for(&flat_view, at).expect("placed 2D should get 1-slice flat stand-in");
+                assert_eq!(flat_stood.GetDesc().DepthOrArraySize, 1);
+
+                null_for(&arr64_view, at);
+                let arr_stood = neutral_for(&arr64_view, at).expect("placed 2DArray should get 256-slice array stand-in");
+                assert_eq!(arr_stood.GetDesc().DepthOrArraySize, NEUTRAL_SLICES as u16);
+
+                let explicit_null = View::Shader(0, Some([98, 4, 0, 0, 0, 1, 0, 1, 0, 0]));
+                assert!(!standin_eligible(&explicit_null));
+                assert!(!waits_gray(&explicit_null));
+                null_for(&explicit_null, at);
+
+                let rt_res = placed_tex_resource(DXGI_FORMAT_R8G8B8A8_UNORM.0 as u32, 0x1);
+                let rt_view = View::Placed(false, rt_res, flat_srv);
+                assert!(!standin_eligible(&rt_view));
+                assert!(neutral_for(&rt_view, at).is_none());
+
+                let zero_addr_srv = placed_srv_desc(DXGI_FORMAT_BC7_UNORM.0 as u32, 4, 1, 0);
+                let zero_addr_view = View::Placed(false, ok_res, zero_addr_srv);
+                assert!(!standin_eligible(&zero_addr_view));
+                assert!(neutral_for(&zero_addr_view, at).is_none());
+
+                let depth_res = placed_tex_resource(DXGI_FORMAT_R24G8_TYPELESS.0 as u32, 0);
+                let depth_alias = View::Placed(false, depth_res, arr64_srv);
+                assert!(neutral_for(&depth_alias, at).is_none());
+                null_for(&depth_alias, at);
+                assert!(host.device.GetDeviceRemovedReason().is_ok());
+            }
+        }
+    }
+}
 
 mod templates;
 pub(crate) use templates::*;

@@ -787,16 +787,59 @@ pub(crate) fn take_frame() -> Vec<String> {
     std::mem::take(&mut *FRAME.lock().unwrap_or_else(|e| e.into_inner()))
 }
 
-/// The draws dropped since [`take_dropped`].
+/// Why a draw, mesh dispatch, or compute dispatch was dropped on the host.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DropReason {
+    Builder,
+    NoPipeline,
+    Bind,
+    Prepare,
+    Other,
+}
+
+/// Per-reason counts of draws and dispatches dropped since the last snapshot.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct DropCounts {
+    pub builder: u64,
+    pub no_pipeline: u64,
+    pub bind: u64,
+    pub prepare: u64,
+    pub other: u64,
+}
+
+impl DropCounts {
+    pub(crate) const fn total(self) -> u64 {
+        self.builder + self.no_pipeline + self.bind + self.prepare + self.other
+    }
+}
+
+/// The draws dropped since [`take_dropped_reasons`].
 #[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
 pub(crate) fn dropped_now() -> u64 {
-    DROPPED.load(Ordering::Relaxed)
+    DROPPED_BUILDER.load(Ordering::Relaxed)
+        + DROPPED_NO_PIPELINE.load(Ordering::Relaxed)
+        + DROPPED_BIND.load(Ordering::Relaxed)
+        + DROPPED_PREPARE.load(Ordering::Relaxed)
+        + DROPPED_OTHER.load(Ordering::Relaxed)
+}
+
+/// Per-reason draws, mesh dispatches and dispatches recorded but not run on
+/// the host since the last call.
+pub(crate) fn take_dropped_reasons() -> DropCounts {
+    DropCounts {
+        builder: DROPPED_BUILDER.swap(0, Ordering::Relaxed),
+        no_pipeline: DROPPED_NO_PIPELINE.swap(0, Ordering::Relaxed),
+        bind: DROPPED_BIND.swap(0, Ordering::Relaxed),
+        prepare: DROPPED_PREPARE.swap(0, Ordering::Relaxed),
+        other: DROPPED_OTHER.swap(0, Ordering::Relaxed),
+    }
 }
 
 /// Draws, mesh dispatches and dispatches recorded but not run on the host
-/// (no host pipeline) since the last call.
+/// since the last call.
+#[allow(dead_code)]
 pub(crate) fn take_dropped() -> u64 {
-    DROPPED.swap(0, Ordering::Relaxed)
+    take_dropped_reasons().total()
 }
 /// A root SRV's dynamic slot in a list, and the host copy it shows.
 type RootSlot = (u32, Option<std::sync::Arc<crate::shadow::Shadow>>);
@@ -1512,7 +1555,23 @@ fn handed_textures(list: &HostList, heap: &crate::descriptor::Heap, host: &crate
     TEXTURE_PASS_NS[2].fetch_add(took.as_nanos() as u64, Ordering::Relaxed);
 }
 
-static DROPPED: AtomicU64 = AtomicU64::new(0);
+static DROPPED_BUILDER: AtomicU64 = AtomicU64::new(0);
+static DROPPED_NO_PIPELINE: AtomicU64 = AtomicU64::new(0);
+static DROPPED_BIND: AtomicU64 = AtomicU64::new(0);
+static DROPPED_PREPARE: AtomicU64 = AtomicU64::new(0);
+static DROPPED_OTHER: AtomicU64 = AtomicU64::new(0);
+
+#[inline]
+fn record_drop(reason: DropReason) {
+    let counter = match reason {
+        DropReason::Builder => &DROPPED_BUILDER,
+        DropReason::NoPipeline => &DROPPED_NO_PIPELINE,
+        DropReason::Bind => &DROPPED_BIND,
+        DropReason::Prepare => &DROPPED_PREPARE,
+        DropReason::Other => &DROPPED_OTHER,
+    };
+    counter.fetch_add(1, Ordering::Relaxed);
+}
 
 /// The depth pyramid's texture, as the frame recording found it last.
 #[cfg(feature = "diagnostics")]
@@ -3803,6 +3862,7 @@ impl State {
             }
             let mut partly = None;
             let mut there = None;
+            let mut placed_clamp: Option<(u64, u32)> = None;
             let slot_handle = heap.handle(index);
             let slot_view = slot_handle.and_then(crate::descriptor::view);
             if let Some(View::Placed(false, resource, desc)) = &slot_view {
@@ -3847,6 +3907,25 @@ impl State {
                         HEAP_TEXTURES_PARTLY[2].fetch_add(1, Ordering::Relaxed);
                     }
                     partly = Some(mapped);
+                    if crate::resource::partly_clamp() {
+                        // Show the first level whose memory is all there: the
+                        // rest reads as black until it arrives.
+                        let whole = crate::resource::first_whole_level(resource, first, mapped);
+                        placed_clamp = Some((address, whole));
+                        if let Some(texture) = crate::resource::placed_known(address, resource)
+                            && crate::resource::show_whole_from(texture, whole)
+                        {
+                            crate::descriptor::host::levels_changed(address);
+                        }
+                    }
+                } else {
+                    placed_clamp = Some((address, 0));
+                    if let Some(texture) = crate::resource::placed_known(address, resource)
+                        && crate::resource::show_whole_from(texture, 0)
+                    {
+                        // Whole again: remake slots so views show all levels.
+                        crate::descriptor::host::levels_changed(address);
+                    }
                 }
             }
             // A texture object the host renders to or writes holds the
@@ -3958,6 +4037,12 @@ impl State {
                     continue;
                 }
             };
+            if placed.is_some()
+                && let Some((address, target)) = placed_clamp
+                && crate::resource::show_whole_from(resource, target)
+            {
+                crate::descriptor::host::levels_changed(address);
+            }
             let texture = crate::resource::host_resource(resource);
             let title_fills = texture.is_some_and(crate::texture::title_written);
             if !title_fills {
@@ -4238,13 +4323,13 @@ impl State {
         self.window = None;
         #[cfg(feature = "diagnostics")]
         if crate::pipeline::is_skipped(self.pipeline as This) {
-            DROPPED.fetch_add(1, Ordering::Relaxed);
+            record_drop(DropReason::Other);
             crate::pipeline::note_drop(self.pipeline as This);
             return;
         }
         // The ray-tracing structure builder's stages run all or none.
         if crate::pipeline::is_builder(self.pipeline as This) && !crate::pipeline::builder_runs() {
-            DROPPED.fetch_add(1, Ordering::Relaxed);
+            record_drop(DropReason::Builder);
             #[cfg(feature = "diagnostics")]
             {
                 crate::pipeline::note_why("a stage of the ray-tracing structure builder, which is off".to_owned());
@@ -4257,7 +4342,7 @@ impl State {
                 pipeline = format_args!("{:#x}", self.pipeline),
                 "a dispatch without a host pipeline dropped"
             );
-            DROPPED.fetch_add(1, Ordering::Relaxed);
+            record_drop(DropReason::NoPipeline);
             #[cfg(feature = "diagnostics")]
             {
                 crate::pipeline::note_drop(self.pipeline as This);
@@ -4270,7 +4355,7 @@ impl State {
             return;
         }
         if !self.bind(list, p, true) {
-            DROPPED.fetch_add(1, Ordering::Relaxed);
+            record_drop(DropReason::Bind);
             // A stage of the structure builder that cannot be bound is a
             // dropped stage: the others stop too.
             if crate::pipeline::is_builder(self.pipeline as This) {
@@ -5125,40 +5210,40 @@ impl State {
         let x = x.saturating_mul(pipeline.map_or(1, |p| p.mesh_split));
         #[cfg(feature = "diagnostics")]
         self.trace("mesh", x, 0);
-        let ran = match pipeline {
-            Some(p)
-                if mesh_test() != 1
-                    && mesh_kept(self.pipeline)
-                    && self.prepare_with(list, p, false, true) =>
-            {
-                match list.list.list6() {
-                    Some(l6) => {
-                        #[cfg(feature = "diagnostics")]
-                        list.note_op(|| self.op_text(format!("mesh {x}"), false));
-                        self.mesh_scissor(list, true);
-                        #[cfg(feature = "diagnostics")]
-                        list.ran_indirect(p.pso.as_raw() as usize, &p.name, crate::host::indirects::DIRECT, x, &self.user);
-                        // (The host takes 65,535 groups in a dimension: more is
-                        // undefined there.)
-                        if x > 65_535 {
-                            once!(x, "a mesh dispatch of more groups than the host takes: cut");
-                        }
-                        // SAFETY: an open list with everything set.
-                        unsafe { l6.DispatchMesh(x.min(65_535), 1, 1) };
-                        self.drew(list, Some(p));
-                        self.mesh_scissor(list, false);
-                        DRAWN.fetch_add(1, Ordering::Relaxed);
-                        #[cfg(feature = "diagnostics")]
-                        self.flash_direct(p, x, 0);
-                        true
-                    }
-                    None => false,
+        let drop_reason = if skipped {
+            Some(DropReason::Other)
+        } else if let Some(p) = pipeline {
+            if mesh_test() == 1 || !mesh_kept(self.pipeline) {
+                Some(DropReason::Other)
+            } else if !self.prepare_with(list, p, false, true) {
+                Some(DropReason::Prepare)
+            } else if let Some(l6) = list.list.list6() {
+                #[cfg(feature = "diagnostics")]
+                list.note_op(|| self.op_text(format!("mesh {x}"), false));
+                self.mesh_scissor(list, true);
+                #[cfg(feature = "diagnostics")]
+                list.ran_indirect(p.pso.as_raw() as usize, &p.name, crate::host::indirects::DIRECT, x, &self.user);
+                // (The host takes 65,535 groups in a dimension: more is
+                // undefined there.)
+                if x > 65_535 {
+                    once!(x, "a mesh dispatch of more groups than the host takes: cut");
                 }
+                // SAFETY: an open list with everything set.
+                unsafe { l6.DispatchMesh(x.min(65_535), 1, 1) };
+                self.drew(list, Some(p));
+                self.mesh_scissor(list, false);
+                DRAWN.fetch_add(1, Ordering::Relaxed);
+                #[cfg(feature = "diagnostics")]
+                self.flash_direct(p, x, 0);
+                None
+            } else {
+                Some(DropReason::Other)
             }
-            _ => false,
+        } else {
+            Some(DropReason::NoPipeline)
         };
-        if !ran {
-            DROPPED.fetch_add(1, Ordering::Relaxed);
+        if let Some(reason) = drop_reason {
+            record_drop(reason);
             #[cfg(feature = "diagnostics")]
             dropped(self.pipeline);
         }
@@ -6322,8 +6407,13 @@ impl State {
         let skipped = crate::pipeline::is_skipped(self.pipeline as This);
         #[cfg(not(feature = "diagnostics"))]
         let skipped = false;
-        let ran = match (!skipped).then(|| self.graphics_pipeline()).flatten() {
-            Some(p) if self.prepare_with(list, p, false, false) => {
+        let pipeline = (!skipped).then(|| self.graphics_pipeline()).flatten();
+        let drop_reason = if skipped {
+            Some(DropReason::Other)
+        } else if let Some(p) = pipeline {
+            if !self.prepare_with(list, p, false, false) {
+                Some(DropReason::Prepare)
+            } else {
                 // A pipeline with the rectangle geometry stage draws the title's
                 // vertices as they are; any other gets its rectangles expanded.
                 let rects = self.topology == RECTANGLES && !p.rects;
@@ -6350,15 +6440,16 @@ impl State {
                     DRAWN.fetch_add(1, Ordering::Relaxed);
                     #[cfg(feature = "diagnostics")]
                     self.flash_direct(p, count, instances);
-                    true
+                    None
                 } else {
-                    false
+                    Some(DropReason::Other)
                 }
             }
-            _ => false,
+        } else {
+            Some(DropReason::NoPipeline)
         };
-        if !ran {
-            DROPPED.fetch_add(1, Ordering::Relaxed);
+        if let Some(reason) = drop_reason {
+            record_drop(reason);
             #[cfg(feature = "diagnostics")]
             dropped(self.pipeline);
         }
@@ -6462,8 +6553,14 @@ impl State {
         if lost {
             once!("indexed rectangles not drawn");
         }
-        let ran = match pipeline {
-            Some(p) if !lost && self.prepare_with(list, p, true, false) => {
+        let drop_reason = if skipped {
+            Some(DropReason::Other)
+        } else if let Some(p) = pipeline {
+            if lost {
+                Some(DropReason::Other)
+            } else if !self.prepare_with(list, p, true, false) {
+                Some(DropReason::Prepare)
+            } else {
                 #[cfg(feature = "diagnostics")]
                 list.note_op(|| self.op_text(format!("indexed {indices}x{instances}"), false));
                 // SAFETY: an open list with everything set.
@@ -6475,12 +6572,13 @@ impl State {
                 DRAWN.fetch_add(1, Ordering::Relaxed);
                 #[cfg(feature = "diagnostics")]
                 self.flash_direct(p, indices, instances);
-                true
+                None
             }
-            _ => false,
+        } else {
+            Some(DropReason::NoPipeline)
         };
-        if !ran {
-            DROPPED.fetch_add(1, Ordering::Relaxed);
+        if let Some(reason) = drop_reason {
+            record_drop(reason);
             #[cfg(feature = "diagnostics")]
             dropped(self.pipeline);
         }

@@ -3465,6 +3465,7 @@ fn run(cases: Vec<Case>) -> Vec<String> {
                     LegacyMul::Or => ", legacy or",
                     LegacyMul::Data => ", legacy data",
                     LegacyMul::Plain => ", legacy plain",
+                    LegacyMul::Clamp => ", legacy clamp",
                 }
             );
             RTZ_OK.store(!nearest, std::sync::atomic::Ordering::Relaxed);
@@ -3618,6 +3619,9 @@ fn legacy_products_test_the_factors_each_form_asks() {
         (LegacyMul::Or, super::rdna::ALL, 2, 0),
         (LegacyMul::Data, super::rdna::ALL, 2, 1),
         (LegacyMul::Plain, super::rdna::ALL, 0, 0),
+        // (no tests: the reciprocal's clamp stays, those of v1 and of each
+        // read of v2, read and so finite, are dropped)
+        (LegacyMul::Clamp, super::rdna::ALL, 0, 3),
     ] {
         super::bitcode::opt::LEGACY_DROPPED.set(0);
         lower::TEST_RDNA.set(Some(rdna));
@@ -3651,7 +3655,7 @@ fn legacy_products_test_the_factors_each_form_asks() {
         .map(|&(a, b)| [a.to_bits(), b.to_bits(), 0, 0])
         .collect();
     let mut failures = Vec::new();
-    for form in [LegacyMul::Exact, LegacyMul::Or, LegacyMul::Data] {
+    for form in [LegacyMul::Exact, LegacyMul::Or, LegacyMul::Data, LegacyMul::Clamp] {
         let c = case(format!("legacy pair {form:?}"), body.clone(), inputs.clone(), zeros);
         lower::TEST_LEGACY_MUL.set(Some(form));
         failures.extend(run(vec![c]));

@@ -1,4 +1,4 @@
-//! Clean-up of a finished module before it is written: the lowering emits
+﻿//! Clean-up of a finished module before it is written: the lowering emits
 //! one instruction after another as the console code names them, and
 //! nothing stands between it and the driver's compiler. Every pass here is
 //! exact: the module computes the same values and has the same effects for
@@ -661,6 +661,34 @@ impl Module {
         None
     }
 
+    /// The value a factor clamp ([`Module::clamps`]) clamps now, read from its
+    /// operands (`min(max(x, -MAX), MAX)`; earlier rounds may have replaced
+    /// the `x` it was made of), if it still has that form.
+    fn clamped(&self, i: u32) -> Option<V> {
+        let code = |s: &Self, args: &[V]| args.first().and_then(|a| s.int_k(*a)).map(|k| k.1);
+        let Op::Call(_, outer) = &self.insts[i as usize].op else { return None };
+        let [_, hi, most] = outer[..] else { return None };
+        if code(self, outer) != Some(36) || self.float_k(most) != Some(f32::MAX) {
+            return None;
+        }
+        let V::Inst(h) = hi else { return None };
+        let Op::Call(_, inner) = &self.insts[h as usize].op else { return None };
+        let [_, x, least] = inner[..] else { return None };
+        (code(self, inner) == Some(35) && self.float_k(least) == Some(-f32::MAX)).then_some(x)
+    }
+
+    /// Whether the value a legacy product's factor clamp clamps
+    /// ([`Module::clamps`], `VICTORY_LEGACY_MUL=clamp`) is finite, so that the
+    /// clamp is the value itself: as [`Module::legacy_product`] finds its
+    /// factors finite.
+    fn finite_clamp(&mut self, x: V) -> bool {
+        if self.finite_reads && self.nonfinite_cache.is_none() {
+            self.nonfinite_cache = Some(self.nonfinite());
+        }
+        let nf = self.nonfinite_cache.as_deref().unwrap_or(&[]);
+        self.bounded_late(x) || self.finite_reads && self.finite_data(x, nf)
+    }
+
     /// [`Module::bounded`], through joins whose values are all bounded (none
     /// of a loop: a join met again on the way is no bound).
     pub fn bounded_late(&self, v: V) -> bool {
@@ -842,7 +870,7 @@ impl Module {
         }
     }
 
-    /// Whether `x` is a non-NaN `<= 64.0` exponent for `exp2(x)` — in
+    /// Whether `x` is a non-NaN `<= 64.0` exponent for `exp2(x)` â€” in
     /// particular `log2(base) * exp` (or `legacy_mul(log2(base), exp)`) where
     /// `base` is in `[0, 1]` (so `log2(base)` is in `[-inf, 0]`, never NaN)
     /// and `exp` is finite `>= 0` (either strictly `> 0`, or via legacy mul so
@@ -884,9 +912,9 @@ impl Module {
         if is_legacy { exp_lo >= 0.0 } else { exp_lo > 0.0 }
     }
 
-    /// `m` is `c × rsqrt(s)` with `c` finite and `s` a sum of squares of
-    /// finite values, `c²` among them, OR `c × (1.0 / s)` with `s` a sum of
-    /// non-negative finite terms including `c` or `c²`.
+    /// `m` is `c Ã— rsqrt(s)` with `c` finite and `s` a sum of squares of
+    /// finite values, `cÂ²` among them, OR `c Ã— (1.0 / s)` with `s` a sum of
+    /// non-negative finite terms including `c` or `cÂ²`.
     fn normalised(&self, m: V, nf: &[bool]) -> bool {
         let V::Inst(mi) = m else { return false };
         let Op::Bin(Bin::Mul, p, q) = self.insts[mi as usize].op else { return false };
@@ -1367,6 +1395,13 @@ impl Module {
             && let Some(v) = self.legacy_product(i, changed)
         {
             return Some(v);
+        }
+        if self.clamps.contains(&i)
+            && let Some(x) = self.clamped(i)
+            && self.finite_clamp(x)
+        {
+            LEGACY_DROPPED.set(LEGACY_DROPPED.get() + 1);
+            return Some(x);
         }
         match self.insts[i as usize].op {
             Op::Bin(op, a, b) => {

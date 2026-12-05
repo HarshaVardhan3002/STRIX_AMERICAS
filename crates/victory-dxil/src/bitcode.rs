@@ -243,6 +243,10 @@ pub struct Module {
     /// for factors it finds finite once every join is known
     /// (`opt::Module::legacy`).
     pub legacy: std::collections::HashSet<u32>,
+    /// The outer `FMin` of a legacy product's factor clamped to the finite
+    /// floats (`VICTORY_LEGACY_MUL=clamp`), by instruction: the clean-up gives
+    /// the value clamped itself where it is finite (`opt::Module::clamped`).
+    pub clamps: std::collections::HashSet<u32>,
     /// `rawBufferLoad` instructions that read immutable constant buffers
     /// (`VICTORY_PORT_CBV=1`): treated as `Effect::Pure` by the optimiser so
     /// constant loads CSE across UAV stores and loops just like `cbufferLoadLegacy`.

@@ -558,6 +558,24 @@ impl HostList {
         } else {
             crate::shadow::peek(dst as u64, len as u64)
         };
+        // In place by `VICTORY_INPLACE=2`: a buffer the title copies into is
+        // let go there (`crate::inplace::copied_into` says why) and is a
+        // copy from here on, this copy's destination already. What other
+        // memory in place takes (renderer port 1's) is done at submission,
+        // as before.
+        let to = match to {
+            Some(placed) if placed.in_place() => match crate::inplace::copied_into(dst as u64, len as u64) {
+                true => crate::shadow::find(dst as u64, len as u64),
+                false => Some(placed),
+            },
+            None => {
+                // No copy yet (done at submission, as before): its buffer is
+                // not placed when a draw asks for it.
+                crate::inplace::copied_into(dst as u64, len as u64);
+                None
+            }
+            to => to,
+        };
         let Some(to) = to.filter(|s| !s.in_place()) else {
             return false;
         };

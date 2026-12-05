@@ -1,4 +1,4 @@
-﻿//! Swap-chain presentation, frame pacing meter, and display status.
+//! Swap-chain presentation, frame pacing meter, and display status.
 
 use super::*;
 
@@ -17,6 +17,44 @@ pub(super) const BUFFERS: u32 = 3;
 /// Microseconds spent inside `IDXGISwapChain::Present` since the last meter
 /// tick (for diagnosing DWM / FFX / driver present stalls in release logs).
 static PRESENT_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Appends a compact per-reason breakdown ` (reason=N, ...)` for non-zero
+/// buckets so the 5-second status line stays parse-compatible with the leading
+/// total while showing why draws or indirects were dropped.
+fn write_drop_breakdown(out: &mut String, buckets: &[(&str, u64)], frames: f64) {
+    use std::fmt::Write;
+    let mut any_ge_half = false;
+    for &(_, count) in buckets {
+        if count > 0 && (count as f64 / frames) >= 0.5 {
+            any_ge_half = true;
+            break;
+        }
+    }
+    let mut first = true;
+    for &(label, count) in buckets {
+        if count == 0 {
+            continue;
+        }
+        let per_frame = count as f64 / frames;
+        if any_ge_half && per_frame < 0.5 {
+            continue;
+        }
+        if first {
+            out.push_str(" (");
+            first = false;
+        } else {
+            out.push_str(", ");
+        }
+        if per_frame >= 0.5 {
+            let _ = write!(out, "{label}={per_frame:.0}");
+        } else {
+            let _ = write!(out, "{label}=<1");
+        }
+    }
+    if !first {
+        out.push(')');
+    }
+}
 
 pub(super) struct Presenter {
     pub(super) swap_chain: IDXGISwapChain3,
@@ -44,10 +82,6 @@ pub(super) struct Presenter {
     /// The swap chain is NVIDIA Streamline's DLSS-G proxy swap chain
     /// (`VICTORY_DLSS_FRAMEGEN`, [`crate::dlss`]).
     pub(super) dlss_fg: Option<crate::dlss::DlssSwap>,
-    /// DLSS frame generation ([`crate::dlssg`]): lists copying generated frames.
-    pub(super) dlssg_lists: Vec<(HostList, u64)>,
-    /// DLSS 5 neural rendering ([`crate::neural`]): lists for present-time fallback.
-    pub(super) neural_lists: Vec<(HostList, u64)>,
 }
 
 /// Where the picture (`image`, its size) goes in a window whose client area
@@ -226,8 +260,10 @@ impl Meter {
             let [back_ms, back_mb] = [0, 1].map(|i| {
                 COPY_BACK[i].swap(0, Ordering::Relaxed) as f64 / [1e3, 1e6][i] / frames
             });
-            let dropped = crate::draw::take_dropped() as f64 / frames;
-            let indirect = crate::list::take_indirect() as f64 / frames;
+            let drop_counts = crate::draw::take_dropped_reasons();
+            let dropped = drop_counts.total() as f64 / frames;
+            let indirect_counts = crate::list::take_indirect_reasons();
+            let indirect = indirect_counts.total() as f64 / frames;
             if five {
                 let making = crate::pipeline::making();
                 let mut pipe_note = String::new();
@@ -236,9 +272,29 @@ impl Meter {
                     let _ = write!(pipe_note, " | pipe={making} making");
                     if dropped >= 0.5 {
                         let _ = write!(pipe_note, ", {dropped:.0} dropped");
+                        write_drop_breakdown(
+                            &mut pipe_note,
+                            &[
+                                ("builder", drop_counts.builder),
+                                ("no_pipe", drop_counts.no_pipeline),
+                                ("bind", drop_counts.bind),
+                                ("prepare", drop_counts.prepare),
+                                ("other", drop_counts.other),
+                            ],
+                            frames,
+                        );
                     }
                     if indirect >= 0.5 {
                         let _ = write!(pipe_note, ", {indirect:.0} indirect_dropped");
+                        write_drop_breakdown(
+                            &mut pipe_note,
+                            &[
+                                ("sig", indirect_counts.sig),
+                                ("exec", indirect_counts.exec),
+                                ("mesh_x", indirect_counts.mesh_x),
+                            ],
+                            frames,
+                        );
                     }
                 }
                 tracing::info!(
@@ -733,94 +789,6 @@ impl Host {
                 }
             }
         }
-        // DLSS 5 neural rendering (VICTORY_DLSS5): present-time fallback when
-        // no in-frame post-upscale pass ran this frame.
-        let neural_out: ID3D12Resource;
-        let (texture, state_u32) = if crate::neural::on() && planes.is_none() && !crate::neural::in_frame_recent() {
-            let recorded = if crate::neural::sync_mode() {
-                crate::neural::record_queue(&self.device, &self.queue, texture, state_u32, (width, height), desc.Format)
-            } else {
-                let finished = FINISHED.load(Ordering::Acquire);
-                let slot = p.neural_lists.iter().position(|(_, flown)| *flown <= finished).or_else(|| {
-                    let list = self.new_list().ok()?;
-                    list.close();
-                    p.neural_lists.push((list, 0));
-                    Some(p.neural_lists.len() - 1)
-                });
-                slot.and_then(|slot| {
-                    let list = &p.neural_lists[slot].0;
-                    list.reset();
-                    list.keep(texture);
-                    let out = crate::neural::record(&self.device, &list.list, texture, state_u32, (width, height), desc.Format);
-                    if let Some(out) = &out {
-                        list.keep(out);
-                    }
-                    list.close();
-                    let flown = self.execute_own(list);
-                    p.neural_lists[slot].1 = flown;
-                    out
-                })
-            };
-            match recorded {
-                Some(out) => {
-                    neural_out = out;
-                    (&neural_out, 0u32)
-                }
-                None => (texture, state_u32),
-            }
-        } else {
-            (texture, state_u32)
-        };
-        let delayed: ID3D12Resource;
-        let mut dlssg_shown: Option<usize> = None;
-        let (texture, state_u32) = if crate::dlssg::on()
-            && planes.is_none()
-            && boxed.is_none()
-            && (buffer_width, buffer_height) == (width, height)
-            && let Some(shown) = crate::dlssg::frame(&self.device, &self.queue, texture, state_u32, (width, height), desc.Format)
-        {
-            let count = shown.generated.len();
-            dlssg_shown = Some(count);
-            for (i, out) in shown.generated.iter().enumerate() {
-                crate::dlssg::pace(i, count);
-                let showing = std::time::Instant::now();
-                let finished = FINISHED.load(Ordering::Acquire);
-                let slot = p.dlssg_lists.iter().position(|(_, flown)| *flown <= finished).or_else(|| {
-                    let list = self.new_list().ok()?;
-                    list.close();
-                    p.dlssg_lists.push((list, 0));
-                    Some(p.dlssg_lists.len() - 1)
-                });
-                let Some(slot) = slot else { break };
-                // SAFETY: our swap chain and list; the bridge's live texture, in COMMON state.
-                unsafe {
-                    let index = p.swap_chain.GetCurrentBackBufferIndex();
-                    let Ok(back) = p.swap_chain.GetBuffer::<ID3D12Resource>(index) else { break };
-                    let copy = &p.dlssg_lists[slot].0;
-                    copy.reset();
-                    copy.keep(out);
-                    copy.keep(&back);
-                    copy.list.ResourceBarrier(&[
-                        transition(out, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_SOURCE),
-                        transition(&back, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_COPY_DEST),
-                    ]);
-                    copy.list.CopyResource(&back, out);
-                    copy.list.ResourceBarrier(&[transition(out, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON)]);
-                    p.panel.draw(self, 64 + slot, copy, &back, (width, height), format);
-                    copy.list.ResourceBarrier(&[transition(&back, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PRESENT)]);
-                    copy.close();
-                    let flown = self.execute_own(copy);
-                    p.dlssg_lists[slot].1 = flown;
-                    let _ = p.swap_chain.Present(0, DXGI_PRESENT(0));
-                }
-                crate::dlssg::add(crate::dlssg::Part::ShowGenerated, showing.elapsed());
-            }
-            crate::dlssg::pace(count, count);
-            delayed = shown.real;
-            (&delayed, 0u32)
-        } else {
-            (texture, state_u32)
-        };
         let state = D3D12_RESOURCE_STATES(state_u32 as i32);
         // SAFETY: our swap chain, list and live source texture(s).
         unsafe {
@@ -1147,16 +1115,13 @@ impl Host {
             PRESENT_US.fetch_add(present_began.elapsed().as_micros() as u64, Ordering::Relaxed);
             showing.next("the frame meter");
             if status == windows::Win32::Foundation::S_OK {
-                if let Some(count) = dlssg_shown {
-                    p.panel.set_generation(crate::dlssg::presented(count));
-                } else if let Some(fg) = p.framegen.as_mut() {
+                if let Some(fg) = p.framegen.as_mut() {
                     fg.after_present(&p.swap_chain, generated);
                     p.panel.set_generation(fg.rate());
                 } else if let Some(fg) = p.dlss_fg.as_mut() {
                     fg.after_present(dlss_generated);
                     p.panel.set_generation(fg.rate());
                 }
-                crate::neural::presented(&self.queue);
                 p.panel.frame(p.meter.line_due());
             }
             let presented = p.meter.record_present(p.hwnd, status);
@@ -1183,7 +1148,11 @@ impl Host {
         // SAFETY: plain object creation for our window.
         unsafe {
             let factory: IDXGIFactory2 = CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0))?;
-            let allow_tearing = factory
+            // With vsync the swap chain is made without tearing at all: frame
+            // generation's swap chain presents its frames itself, and a
+            // tearing one showed a torn band at the bottom of fast motion.
+            let allow_tearing = !crate::vsync()
+                && factory
                 .cast::<IDXGIFactory5>()
                 .ok()
                 .is_some_and(|f5| {
@@ -1256,8 +1225,6 @@ impl Host {
                 clear_view: None,
                 framegen,
                 dlss_fg,
-                dlssg_lists: Vec::new(),
-                neural_lists: Vec::new(),
             })
         }
     }

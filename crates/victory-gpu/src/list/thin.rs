@@ -834,8 +834,14 @@ impl Recording {
     /// run after this one's ([`super::join_split`]). Once per recording.
     #[cfg(windows)]
     fn split(self: &Arc<Self>, seq: u64, left: u64) {
-        if self.abandoned.load(Acquire) || held(&self.inner).child.is_some() {
+        if self.abandoned.load(Acquire) {
             return;
+        }
+        {
+            let inner = held(&self.inner);
+            if inner.child.is_some() || inner.waiting_for_back {
+                return;
+            }
         }
         let part = self.part.load(Relaxed);
         if part + 1 >= split_parts() {
@@ -864,11 +870,13 @@ impl Recording {
         child.base.store(at, Relaxed);
         child.part.store(part + 1, Relaxed);
         let back = back_list(self.kind);
+        held(&child.inner).back = back as usize;
         let mut records = Box::default();
         if !super::begin_split(back, &shadow, &mut records) {
             SPLITS[2].fetch_add(1, Relaxed);
             static SAID: std::sync::Once = std::sync::Once::new();
-            SAID.call_once(|| tracing::warn!("a split list's second part began with a state other than the title's (VICTORY_THIN_SPLIT)"));
+            SAID.call_once(|| tracing::warn!("a split list's second part began with a state other than the title's; aborting split (VICTORY_THIN_SPLIT)"));
+            return;
         }
         *held(&child.records) = records;
         child.submitted_at.store(self.submitted_at.load(Relaxed), Relaxed);
@@ -879,9 +887,7 @@ impl Recording {
             let seq = seq - self.base.load(Relaxed);
             let _ = seq;
             let mut later = held(&child.inner);
-            later.back = back as usize;
-            if from >= inner.chunks.len() {
-                // (Cannot be: the pieces after `seq` are this thread's.)
+            if inner.waiting_for_back || from >= inner.chunks.len() {
                 drop(later);
                 drop(inner);
                 self.segments_left.store(0, Release);
@@ -1328,16 +1334,31 @@ pub(crate) fn for_external(this: This) -> Option<This> {
         return None;
     }
     front.hand_over();
-    let recording = front.recording.clone()?;
-    // (Split: the current position is in the second part.)
-    let recording = recording.later_parts().pop().unwrap_or(recording);
-    let mut inner = held(&recording.inner);
-    if inner.scheduled {
-        inner.waiting_for_back = true;
-        inner = recording.moved.wait_while(inner, |i| i.scheduled).unwrap_or_else(|e| e.into_inner());
-        inner.waiting_for_back = false;
+    let mut recording = front.recording.clone()?;
+    // Follow any split chain until we own the tail part with no active
+    // translator (`!scheduled && child.is_none()`).
+    loop {
+        let mut inner = held(&recording.inner);
+        if let Some(child) = inner.child.clone() {
+            drop(inner);
+            recording = child;
+            continue;
+        }
+        if inner.scheduled {
+            inner.waiting_for_back = true;
+            inner = recording
+                .moved
+                .wait_while(inner, |i| i.scheduled && i.child.is_none())
+                .unwrap_or_else(|e| e.into_inner());
+            inner.waiting_for_back = false;
+            if let Some(child) = inner.child.clone() {
+                drop(inner);
+                recording = child;
+                continue;
+            }
+        }
+        return (inner.back != 0).then_some(inner.back as This);
     }
-    (inner.back != 0).then_some(inner.back as This)
 }
 
 /// An argument as a word.
