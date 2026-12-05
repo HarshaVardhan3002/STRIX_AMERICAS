@@ -186,17 +186,19 @@ fn api() -> Option<&'static Api> {
             // SAFETY: an export of the module just loaded.
             unsafe { GetProcAddress(module, windows::core::PCSTR(name.as_ptr().cast())) }
         };
+        // What `GetProcAddress` gives for a name it finds.
+        type Proc = unsafe extern "system" fn() -> isize;
         // SAFETY: the bridge's exports, with these signatures (victory_dlssg.cpp).
         unsafe {
             Some(Api {
-                init: std::mem::transmute::<_, Init>(find(c"vdg_init")?),
-                capture: std::mem::transmute::<_, Capture>(find(c"vdg_capture")?),
-                generate: std::mem::transmute::<_, Generate>(find(c"vdg_generate")?),
-                output: std::mem::transmute::<_, Output>(find(c"vdg_output")?),
-                real: std::mem::transmute::<_, Real>(find(c"vdg_real")?),
-                take: std::mem::transmute::<_, Take>(find(c"vdg_take")?),
-                wait: std::mem::transmute::<_, Wait>(find(c"vdg_wait")?),
-                status: std::mem::transmute::<_, Status>(find(c"vdg_status")?),
+                init: std::mem::transmute::<Proc, Init>(find(c"vdg_init")?),
+                capture: std::mem::transmute::<Proc, Capture>(find(c"vdg_capture")?),
+                generate: std::mem::transmute::<Proc, Generate>(find(c"vdg_generate")?),
+                output: std::mem::transmute::<Proc, Output>(find(c"vdg_output")?),
+                real: std::mem::transmute::<Proc, Real>(find(c"vdg_real")?),
+                take: std::mem::transmute::<Proc, Take>(find(c"vdg_take")?),
+                wait: std::mem::transmute::<Proc, Wait>(find(c"vdg_wait")?),
+                status: std::mem::transmute::<Proc, Status>(find(c"vdg_status")?),
             })
         }
     })

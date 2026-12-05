@@ -3413,7 +3413,10 @@ fn run(cases: Vec<Case>) -> Vec<String> {
     let _one = super::valu_tests::ONE_AT_A_TIME
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    let host = match Host::new(false).or_else(|_| Host::new(true)) {
+    // The card only: WARP keeps the denormals an RDNA card flushes
+    // (v_max_f32 of a denormal gives -0 there), so it is no reference for
+    // what the console gives. `VICTORY_WARP=1` still runs it on WARP.
+    let host = match Host::new(false) {
         Ok(h) => h,
         Err(e) => {
             eprintln!("no SM 6.6 device ({e}); not run");

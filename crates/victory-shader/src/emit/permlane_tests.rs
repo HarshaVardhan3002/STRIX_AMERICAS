@@ -299,8 +299,14 @@ fn quad_read_in_a_branch_reads_the_left_lanes_register() {
             eprintln!("{backend}: no 32-lane waves, skipped");
             continue;
         }
+        // Lowered for this host's widest wave, as a run lowers for its card:
+        // a console wave64 program is one hardware wave on a 64-lane host
+        // and two exchanging 32-lane waves on a 32-lane one (NVIDIA). With
+        // 0 (no host) a wave64 program asked for 64-lane waves, which a
+        // 32-lane host refuses at pipeline creation.
+        let host_wave = host.translation_caps().map_or(0, |(widest, _)| widest);
         for wave64 in [false, true] {
-            let shader = lowered(&program(wave64), 0).expect("lower");
+            let shader = lowered(&program(wave64), host_wave).expect("lower");
             let (root, pso) = host.compute_pipeline(&shader).expect("pipeline");
             let ud = vec![0; shader.user_data_dwords() as usize];
             let out = host

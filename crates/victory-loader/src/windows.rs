@@ -53,6 +53,10 @@ pub struct BindReport {
 ///
 /// `dir` receives derived game data, so it must be outside the repository.
 pub fn load(prepared: &PreparedImage, dir: &Path) -> Result<LoadedImage> {
+    // (Tests: no dump of this process may be written while a load is in
+    // `LoadLibraryEx` — see `crate::TEST_LOAD_LOCK`.)
+    #[cfg(test)]
+    let _test_only = crate::TEST_LOAD_LOCK.read().unwrap_or_else(|e| e.into_inner());
     victory_core::ensure_outside_repo(dir)?;
     std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     let path = dir.join(prepared.file_name());

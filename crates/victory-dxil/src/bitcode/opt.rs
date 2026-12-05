@@ -1916,7 +1916,7 @@ impl Module {
                     }
                     // `IMax(37)`, `IMin(38)`, `UMax(39)`, `UMin(40)`: constant fold,
                     // `op(x, x) -> x`, and nested constant reassociation.
-                    (37 | 38 | 39 | 40, &[a, b]) => {
+                    (37..=40, &[a, b]) => {
                         let combine = |bits: u32, x: u64, y: u64| match code {
                             37 => signed(bits, x).max(signed(bits, y)) as u64,
                             38 => signed(bits, x).min(signed(bits, y)) as u64,

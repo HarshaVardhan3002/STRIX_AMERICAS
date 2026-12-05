@@ -261,7 +261,7 @@ fn config_cell() -> &'static Mutex<Config> {
         let follow_motion = std::env::var("VICTORY_DLSS5_FOLLOW_MOTION")
             .ok()
             .or_else(|| crate::overlay::saved("dlss5_follow_motion"))
-            .map_or(true, |v| v.trim() != "0");
+            .is_none_or(|v| v.trim() != "0");
         let network_preset = std::env::var("VICTORY_DLSS5_PRESET")
             .ok()
             .and_then(|v| v.trim().parse::<i32>().ok())

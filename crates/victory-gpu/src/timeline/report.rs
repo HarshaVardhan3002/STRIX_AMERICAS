@@ -924,14 +924,19 @@ mod tests {
         let other = worker.join().unwrap();
         // A contended lock.
         let held = lock.lock().unwrap();
+        let (asking, asked) = std::sync::mpsc::channel();
         let second = {
             let lock = lock.clone();
             std::thread::spawn(move || {
+                asking.send(()).unwrap();
                 drop(lock.lock().unwrap());
                 record::thread()
             })
         };
-        std::thread::sleep(std::time::Duration::from_millis(20));
+        // Held well past the moment the second thread asks for it: a slow
+        // runner may start that thread late, so it is waited for first.
+        asked.recv().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(50));
         drop(held);
         let second = second.join().unwrap();
         let data = record::end();

@@ -322,8 +322,12 @@ fn rest_for(nvidia_mode: bool, env: Option<&str>) -> u32 {
 }
 
 fn rest() -> u32 {
+    // The tests of the compiled clamp check the default of a host that is
+    // not an NVIDIA card (the budget's rest taken); on an NVIDIA card
+    // `nvidia_mode` turns on by itself and would compile them with the
+    // other default. That default is checked in `rest_for` alone.
     rest_for(
-        victory_shader::emit::nvidia_mode(),
+        cfg!(not(test)) && victory_shader::emit::nvidia_mode(),
         std::env::var("VICTORY_INDIRECT_REST").ok().as_deref(),
     )
 }

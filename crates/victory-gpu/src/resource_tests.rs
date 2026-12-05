@@ -158,7 +158,7 @@ fn those_that_wait_have_the_table_between_the_parts() {
             });
             in_parts(&table, &wanted, parts, 0, usize::MAX, |_| {
                 begun.store(true, Release);
-                let until = Instant::now() + Duration::from_micros(50);
+                let until = Instant::now() + Duration::from_micros(200);
                 while Instant::now() < until {
                     std::hint::spin_loop();
                 }
@@ -168,12 +168,15 @@ fn those_that_wait_have_the_table_between_the_parts() {
             waiter.join().unwrap()
         })
     };
-    // 2,000 of 50 us: 100 ms held.
+    // 2,000 of 200 us: 400 ms held. (A slow CI runner may start the waiter
+    // late, so the bound is a fraction of that rather than of 100 ms.)
     let (whole, _) = longest(false);
-    assert!(whole >= Duration::from_millis(60), "waited for the whole walk: {whole:?}");
-    // (The least of some runs: the machine may be busy with others.)
+    assert!(whole >= Duration::from_millis(100), "waited for the whole walk: {whole:?}");
+    // (The least of some runs: the machine may be busy with others. A part
+    // is 200 us, so a waiter that gets its turn between parts still waits a
+    // small fraction of the whole walk even on a loaded runner.)
     let (least, times) = (0..5).map(|_| longest(true)).min().expect("runs");
-    assert!(least < Duration::from_millis(30), "waited for a part: {least:?}");
+    assert!(least < Duration::from_millis(80), "waited for a part: {least:?}");
     assert!(times > 5, "{times} times during the walk");
 }
 
