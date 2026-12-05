@@ -83,12 +83,23 @@ pub const MODES: [(u32, u32); 5] = [(1280, 720), (1664, 936), (1920, 1080), (256
 /// custom or ultrawide resolution.
 const KEPT_STOCK_MODES: [(u32, u32); 4] = [(1280, 720), (1920, 1080), (2560, 1440), (3840, 2160)];
 
-/// Returns the primary desktop monitor's `(width, height)` on Windows (even-rounded).
+/// Returns the primary desktop monitor's `(width, height)` on Windows (even-rounded),
+/// in the monitor's own pixels: its display mode, not the screen size a program
+/// that is not DPI-aware is told (3840x2160 at 225% scaling reads as 1707x960 there).
 #[cfg(windows)]
 pub fn primary_monitor_size() -> Option<(u32, u32)> {
+    use windows_sys::Win32::Graphics::Gdi::{DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW};
     use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN};
-    // SAFETY: plain system metric queries.
-    let (w, h) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
+    let mut mode: DEVMODEW = unsafe { std::mem::zeroed() };
+    mode.dmSize = size_of::<DEVMODEW>() as u16;
+    // SAFETY: `mode` is a DEVMODEW with its size set; a null device name is
+    // the display device of the primary monitor.
+    let (w, h) = if unsafe { EnumDisplaySettingsW(std::ptr::null(), ENUM_CURRENT_SETTINGS, &raw mut mode) } != 0 {
+        (mode.dmPelsWidth as i32, mode.dmPelsHeight as i32)
+    } else {
+        // SAFETY: plain system metric queries.
+        unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) }
+    };
     if w >= 640 && h >= 360 {
         let w = (w as u32) & !1;
         let h = (h as u32) & !1;

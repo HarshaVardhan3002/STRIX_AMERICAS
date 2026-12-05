@@ -173,6 +173,16 @@ pub fn run(
 
     if execute {
         check_cpu_features()?;
+        // The title draws in the monitor's own pixels: without this, Windows
+        // stretches its window by the display scaling (225% on a 4K monitor),
+        // which blurs every frame. The overlay sizes itself by the output's
+        // height, not by the scaling. Refused (and kept) if already set.
+        // SAFETY: a plain process setting, before any window is made.
+        unsafe {
+            windows_sys::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(
+                windows_sys::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+            );
+        }
     }
     // A title that relaunched itself: the old process must be gone first.
     victory_hle::modules::lifecycle::wait_for_previous();
