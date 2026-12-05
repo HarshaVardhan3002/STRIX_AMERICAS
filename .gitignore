@@ -4,13 +4,18 @@
 # Everything is built from files the user supplies at runtime.
 # This file is the first line of defence; `cargo xtask policy` (also run by
 # the pre-commit hook in .githooks/) is the second and is authoritative.
+# See docs/asset-policy.md.
+# ---------------------------------------------------------------------------
 
 # Build output
-/target*/
+/target/
 /tests/fixtures/*/target/
 
 # Local configuration (contains paths to YOUR files)
-/project.toml
+/victory.toml
+
+# Local developer notes (kept locally only, not tracked in the repository)
+/docs/
 
 # Places people tend to drop data into. Keep data outside the repo instead.
 /game/
@@ -25,7 +30,6 @@
 
 # Executables, libraries, symbols
 *.exe
-*.dll
 *.pdb
 *.lib
 *.sys
@@ -43,8 +47,8 @@
 
 # Typical game data (non-exhaustive on purpose; the policy check is an allowlist)
 *.bin
-# The one exception: the BCPack format's constant tables.
-!/crates/project-formats/src/bcpack-tables.bin
+# The one exception (docs/asset-policy.md): the BCPack format's constant tables.
+!/crates/victory-formats/src/bcpack-tables.bin
 *.dat
 *.pak
 *.dds
@@ -73,14 +77,4 @@
 *.swp
 Thumbs.db
 .DS_Store
-
-# Fetched, built or written by setup.sh and run.sh
-/deps
-/local
-/saves-backup
-/run.conf
-/probe/
-/bisect/
-/fix/
-*.log
-vkd3d-proton.cache*
+/.claude

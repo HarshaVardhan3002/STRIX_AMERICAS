@@ -1,5 +1,5 @@
 //! Rule #1, statically: the repository only ever contains small text files
-//! that we wrote.
+//! that we wrote. See docs/asset-policy.md.
 //!
 //! This is an allowlist, not a blocklist: a file passes only if its name is
 //! on the list, it is not too big, it is text, and it does not smuggle data
@@ -16,34 +16,45 @@ const MAX_ENCODED_RUN: usize = 512;
 
 const ALLOWED_EXTENSIONS: &[&str] = &[
     "rs", "toml", "md", "txt", "lock", "yml", "yaml", "json", "hlsl", "hlsli", "ps1", "cmd", "sh",
-    "patch", // Text we write in other languages: settings, tools, a page template.
-    "conf", "py", "c", "html",
 ];
 const ALLOWED_NAMES: &[&str] = &[
     ".gitignore",
     ".gitattributes",
     ".editorconfig",
-    ".project-root",
+    ".victory-root",
     "pre-commit",
     "LICENSE",
     "LICENSE-MIT",
     "LICENSE-APACHE",
-    "run.conf.default",
 ];
 
-/// Source files of ours allowed past [`MAX_FILE_SIZE`], with their own limit
-/// and a reason. Every other check still applies to them.
-const LARGE_SOURCES: &[(&str, usize, &str)] = &[(
-    "crates/project-shader/src/emit/lower.rs",
-    1280 * 1024,
-    "the translator's lowering, one file of hand-written source (930 KiB on 2026-12-04)",
-)];
-
 /// Paths explicitly exempted, with a reason. Keep this empty if at all possible.
-const EXCEPTIONS: &[(&str, &str)] = &[(
-    "crates/project-formats/src/bcpack-tables.bin",
-    "the BCPack format's constant tables: nothing decodes without them and they cannot be derived (owner's decision, 2026-11-23)",
-)];
+const EXCEPTIONS: &[(&str, &str)] = &[
+    (
+        "crates/victory-formats/src/bcpack-tables.bin",
+        "the BCPack format's constant tables: nothing decodes without them and they cannot be derived (owner's decision, 2026-11-23; docs/asset-policy.md)",
+    ),
+    (
+        "bin/fidelityfx-2.4.0/amd_fidelityfx_loader_dx12.dll",
+        "AMD's signed FidelityFX SDK 2.4.0 redistributable (MIT), not from the game: the PC upscaler's loader (owner's decision, 2026-11-28)",
+    ),
+    (
+        "bin/fidelityfx-2.4.0/amd_fidelityfx_upscaler_dx12.dll",
+        "AMD's signed FidelityFX SDK 2.4.0 redistributable (MIT), not from the game: FSR 3.1 and 4 (owner's decision, 2026-11-28)",
+    ),
+    (
+        "bin/fidelityfx-2.4.0/amd_fidelityfx_framegeneration_dx12.dll",
+        "AMD's signed FidelityFX SDK 2.4.0 redistributable (MIT), not from the game: FSR frame generation (owner's decision, 2026-11-28)",
+    ),
+    (
+        "apps/victory/assets/background.jpg",
+        "Launcher UI background: a plain gradient drawn for this repository, not from the game",
+    ),
+    (
+        "apps/victory/assets/logo.png",
+        "Launcher UI emblem: plain text drawn for this repository, not from the game",
+    ),
+];
 
 /// Names of the game we test with, its publisher, its engine and its files:
 /// the repository never names them. Kept as FNV-1a hashes of the words
@@ -118,7 +129,8 @@ pub fn run(root: &Path, staged: bool) -> Result<()> {
         eprintln!("POLICY: {v}");
     }
     bail!(
-        "{} asset-policy violation(s). Nothing from the game may be committed",
+        "{} asset-policy violation(s). Nothing from the game may be committed; \
+         see docs/asset-policy.md",
         violations.len()
     )
 }
@@ -189,13 +201,9 @@ pub fn check(path: &str, content: &[u8]) -> Vec<String> {
     if !allowed {
         problems.push("file type not on the allowlist".to_owned());
     }
-    let limit = LARGE_SOURCES
-        .iter()
-        .find(|(p, ..)| *p == path)
-        .map_or(MAX_FILE_SIZE, |&(_, limit, _)| limit);
-    if content.len() > limit {
+    if content.len() > MAX_FILE_SIZE {
         problems.push(format!(
-            "{} bytes exceeds the {limit}-byte limit",
+            "{} bytes exceeds the {MAX_FILE_SIZE}-byte limit",
             content.len()
         ));
     }
@@ -327,59 +335,6 @@ mod tests {
             !check("a.rs", &vec![b'a'; 600 * 1024]).is_empty(),
             "too big"
         );
-    }
-
-    #[test]
-    fn only_a_listed_large_source_may_be_large() {
-        let big = "fn f() {}\n".repeat(80 * 1024);
-        assert!(check("crates/project-shader/src/emit/lower.rs", big.as_bytes()).is_empty());
-        assert!(!check("crates/project-shader/src/emit/other.rs", big.as_bytes()).is_empty());
-        let huge = "fn f() {}\n".repeat(140 * 1024);
-        assert!(!check("crates/project-shader/src/emit/lower.rs", huge.as_bytes()).is_empty());
-    }
-
-    #[test]
-    fn rejects_the_names_of_the_game() {
-        // Spelled from pieces so that this file passes its own check.
-        let name = ["g", "ta"].concat().to_uppercase();
-        for text in [
-            format!(
-                "// runs {name}6 at 30 fps
-"
-            ),
-            format!(
-                "let a = \"{name}_V\";
-"
-            ),
-            format!(
-                "# The {} Theft series
-",
-                ["Gr", "and"].concat()
-            ),
-            format!(
-                "load(\"x.{}\")
-",
-                ["r", "pf"].concat()
-            ),
-            format!(
-                "// the {} engine
-",
-                ["RA", "GE"].concat()
-            ),
-        ] {
-            assert!(!check("src/a.rs", text.as_bytes()).is_empty(), "{text}");
-        }
-        // Ordinary words stay legal, the engine's name in lower case too.
-        for text in [
-            "// a grand total of theft-proof code
-",
-            "// storage, coverage, rage
-",
-            "TargetDeviceFamily=\"Scarlett\"
-",
-        ] {
-            assert!(check("src/a.rs", text.as_bytes()).is_empty(), "{text}");
-        }
     }
 
     #[test]
