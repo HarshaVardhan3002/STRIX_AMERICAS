@@ -372,6 +372,15 @@ fn main() -> Result<()> {
             console,
             title_args,
         } => {
+            // Started by another launcher: this one's settings, and every
+            // pipeline made, before the title starts.
+            #[cfg(windows)]
+            if execute
+                && title_args.is_empty()
+                && let Some(code) = launcher::direct(&exe, matches!(console, Console::SeriesS))
+            {
+                std::process::exit(code?);
+            }
             victory_hle::runtime::set_title_args(title_args);
             run::run(&exe, unimplemented, strict, execute, console)
         }

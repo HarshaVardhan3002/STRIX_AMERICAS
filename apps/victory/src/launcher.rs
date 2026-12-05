@@ -8,6 +8,7 @@ mod agility;
 mod choices;
 mod pagefile;
 mod profile_dialog;
+mod splash;
 mod title_exe;
 mod window;
 
@@ -877,6 +878,161 @@ fn kept() -> Choices {
         c.exe = String::new();
     }
     c
+}
+
+/// `victory run <game> --execute` started by another launcher (not this
+/// one, which names `VICTORY_GAME_DIR` for its runs): the run gets what this
+/// launcher would give it (its kept choices, else the defaults for the
+/// card), and before the title starts, its shaders are translated and every
+/// pipeline the runs ever wrote down is made (`warm`, those drawn with
+/// first), with all the processors, since nothing else runs meanwhile. A
+/// small window says how far it is; closing it starts the game at once
+/// (the warm goes on where it stopped next time). Then the game runs as a
+/// child with those settings, its output where ours goes. `None`: not such
+/// a start (or `VICTORY_DIRECT=0`); the run goes on as it is.
+pub(crate) fn direct(game: &Path, series_s: bool) -> Option<Result<i32>> {
+    if std::env::var_os("VICTORY_GAME_DIR").is_some()
+        || std::env::var("VICTORY_DIRECT").is_ok_and(|v| v.trim() == "0")
+    {
+        return None;
+    }
+    Some(direct_run(game, series_s))
+}
+
+fn direct_run(game: &Path, series_s: bool) -> Result<i32> {
+    let mut c = kept();
+    c.exe = game.to_string_lossy().into_owned();
+    c.series_s |= series_s;
+    let dir = game.parent().filter(|p| p.is_dir()).context("The game's executable was not found.")?;
+    let home = home()?;
+    std::fs::create_dir_all(home.join("logs"))?;
+    let here = here();
+    let log_path = home.join("logs").join("launcher-output.txt");
+    let health = probe_cache_sync(&c).unwrap_or(CacheHealth::Cold);
+    let (shaders, known_missing) = match health {
+        CacheHealth::Cold => (true, usize::MAX),
+        CacheHealth::NeedsWork(n) | CacheHealth::Warm(n) => {
+            (!n.shaders_fresh, n.known_missing.max(n.used_missing))
+        }
+        CacheHealth::Checking => (false, 0),
+    };
+    let mut jobs = Vec::new();
+    if shaders {
+        jobs.push(Job::Shaders);
+    }
+    if known_missing > 0 {
+        jobs.push(Job::WarmAll);
+    }
+    println!("direct start: settings of the launcher, then {} before the title ({health:?})",
+        if jobs.is_empty() { "nothing to prepare".to_owned() } else { format!("{jobs:?}") });
+    if !jobs.is_empty() {
+        splash::open("Preparing the game: checking what is ready...");
+        let steps = jobs.len();
+        for (n, job) in jobs.iter().enumerate() {
+            if splash::closed() {
+                break;
+            }
+            let env = job_env(*job, &c, dir, &home, &here, 0)?;
+            let code = prepare(*job, n + 1, steps, &env, &here, &log_path, n > 0)?;
+            if splash::closed() {
+                println!("direct start: preparing stopped by hand; the game starts");
+                break;
+            }
+            if code != 0 {
+                // What is made stays made; the game starts with the rest.
+                println!("direct start: {} ended with {code:#x}; the game starts", job.name());
+                break;
+            }
+        }
+        splash::close();
+    }
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs();
+    let mut env = job_env(Job::Play, &c, dir, &home, &here, stamp)?;
+    // Its log goes where the launcher that started us reads ours.
+    env.remove("VICTORY_LOG_FILE");
+    let mut cmd = play_command(&c, game, &env, &here)?;
+    cmd.stdin(Stdio::null());
+    let mut child = cmd.spawn().context("the game could not be started")?;
+    let _ends_with_us = JobGuard::attach(child.as_raw_handle() as HANDLE);
+    Ok(child.wait()?.code().unwrap_or(-1))
+}
+
+/// One preparing step of [`direct`]: as the launcher runs it, on every
+/// logical processor, its progress in the small window.
+fn prepare(
+    job: Job,
+    step: usize,
+    steps: usize,
+    env: &BTreeMap<String, (String, String)>,
+    here: &Path,
+    log_path: &Path,
+    append_log: bool,
+) -> Result<u32> {
+    let mut cmd = Command::new(std::env::current_exe()?);
+    cmd.args(job.arguments()).arg("--progress");
+    cmd.args(["--jobs", &choices::logical_cpus().to_string()]);
+    cmd.env_clear();
+    for (k, v) in env.values() {
+        cmd.env(k, v);
+    }
+    if !here.as_os_str().is_empty() {
+        cmd.current_dir(here);
+    }
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .creation_flags(CREATE_NO_WINDOW);
+    let mut child = cmd.spawn().with_context(|| format!("{} could not be started", job.name()))?;
+    let _job_guard = JobGuard::attach(child.as_raw_handle() as HANDLE);
+    let log_file = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .append(append_log)
+        .truncate(!append_log)
+        .open(log_path)?;
+    let log = std::sync::Arc::new(Mutex::new(log_file));
+    if let Ok(mut f) = log.lock() {
+        let _ = writeln!(f, "=== {} (direct start) ===", job.name());
+    }
+    let stderr_handle = child.stderr.take().map(|err| {
+        let log = std::sync::Arc::clone(&log);
+        std::thread::spawn(move || {
+            for line in BufReader::new(err).lines().map_while(Result::ok) {
+                if let Ok(mut f) = log.lock() {
+                    let _ = writeln!(f, "{line}");
+                }
+            }
+        })
+    });
+    let say = |detail: &str| {
+        splash::say(&format!(
+            "Step {step} of {steps}: {}
+
+{detail}
+
+Everything is made before the game starts,              so that it does not stop to compile later. The first time takes long;              later starts only make what is new. Close this window to start the game now              (it goes on where it stopped next time).",
+            job.name()
+        ));
+    };
+    say("Starting...");
+    let mut last = std::time::Instant::now() - std::time::Duration::from_secs(60);
+    if let Some(out) = child.stdout.take() {
+        for line in BufReader::new(out).lines().map_while(Result::ok) {
+            if let Some(p) = parse_progress(&line, job, step, steps) {
+                say(&p.detail);
+                if last.elapsed().as_secs() >= 30 {
+                    last = std::time::Instant::now();
+                    println!("direct start: {}: {}", job.name(), p.detail);
+                }
+            } else if let Ok(mut f) = log.lock() {
+                let _ = writeln!(f, "{line}");
+            }
+        }
+    }
+    if let Some(h) = stderr_handle {
+        let _ = h.join();
+    }
+    Ok(child.wait()?.code().unwrap_or(-1) as u32)
 }
 
 /// Shows the launcher until it is closed.
