@@ -568,7 +568,7 @@ fn make(dir: &Path, these: &str) -> Result<()> {
     let cfg = project_core::Config::load()?;
     project_hle::known_pipelines::use_translations(cfg.cache_subdir("shaders")?);
     let mut out = std::io::stdout();
-    known::make(dir, &these, |n, came| {
+    let device = known::make(dir, &these, |n, came| {
         let told = match came {
             None => writeln!(out, "at {n}"),
             Some((ms, there)) => writeln!(out, "made {n} {ms:.2} {}", u8::from(there)),
@@ -580,7 +580,9 @@ fn make(dir: &Path, these: &str) -> Result<()> {
     });
     // Without what a run's end does (nothing to save, the host's threads).
     let _ = out.flush();
-    std::process::exit(0)
+    // No device: nothing was named, so the batch is started again rather
+    // than its pipelines being counted as refused by the host.
+    std::process::exit(if device { 0 } else { 3 })
 }
 
 #[cfg(test)]

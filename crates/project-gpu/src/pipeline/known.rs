@@ -621,13 +621,16 @@ pub fn use_translations(dir: PathBuf) {
 /// lets each go again: the driver's cache on disk keeps them. `each` is told
 /// the number before, and what came of it after: milliseconds and whether
 /// there is one.
-pub fn make(dir: &Path, which: &[usize], mut each: impl FnMut(usize, Option<(f64, bool)>)) {
+/// Makes the pipelines `which` names, telling `each` of each one. Returns
+/// false, having made none, when no host device could be had: those are not
+/// refused by the host, so they are not reported.
+pub fn make(dir: &Path, which: &[usize], mut each: impl FnMut(usize, Option<(f64, bool)>)) -> bool {
     let mut places = HashMap::new();
     walk_shaders(dir, |stage, hash, at, len| {
         let _ = places.insert(hash, (stage, at, len));
     });
     let Ok(mut file) = std::fs::File::open(dir.join(SHADERS)) else {
-        return;
+        return true;
     };
     let wanted: HashSet<usize> = which.iter().copied().collect();
     let mut entries = HashMap::new();
@@ -644,11 +647,13 @@ pub fn make(dir: &Path, which: &[usize], mut each: impl FnMut(usize, Option<(f64
         Some(bytes)
     };
     if entries.is_empty() {
-        return;
+        return true;
     }
     // The card is opened before the first pipeline is named: opening it is
     // not that pipeline's time (`project warm` limits each one's).
-    let _ = crate::host::host();
+    if crate::host::host_within(std::time::Duration::from_secs(20)).is_none() {
+        return false;
+    }
     for n in which {
         let Some(entry) = entries.get(n) else {
             continue;
@@ -663,6 +668,7 @@ pub fn make(dir: &Path, which: &[usize], mut each: impl FnMut(usize, Option<(f64
         .is_some();
         each(*n, Some((began.elapsed().as_secs_f64() * 1e3, made)));
     }
+    true
 }
 
 #[allow(clippy::type_complexity)]

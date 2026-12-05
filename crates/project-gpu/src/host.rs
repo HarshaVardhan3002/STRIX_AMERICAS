@@ -753,6 +753,32 @@ pub(crate) fn host() -> Option<&'static Host> {
     .as_ref()
 }
 
+/// The host GPU for a pipeline worker (`project warm`). When many processes
+/// ask together, the driver can refuse some of them a device
+/// (`DXGI_ERROR_DEVICE_REMOVED` at creation): this asks again, for `wait`
+/// at most, before giving up as [`host`] does.
+pub(crate) fn host_within(wait: std::time::Duration) -> Option<&'static Host> {
+    let until = std::time::Instant::now() + wait;
+    loop {
+        if let Some(made) = HOST.get() {
+            return made.as_ref();
+        }
+        match create() {
+            Ok(host) => {
+                let _ = HOST.set(Some(host));
+            }
+            Err(e) if std::time::Instant::now() >= until => {
+                tracing::warn!(error = %e, "no host D3D12 device; command lists will not run");
+                let _ = HOST.set(None);
+            }
+            Err(e) => {
+                tracing::info!(error = %e, "no host D3D12 device yet; asking again");
+                std::thread::sleep(std::time::Duration::from_secs(1));
+            }
+        }
+    }
+}
+
 /// One feature structure of the device, if it answers.
 pub(crate) fn feature<T: Default>(
     device: &ID3D12Device,

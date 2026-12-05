@@ -108,7 +108,7 @@ kept.
 | `PROJECT_SKIP_BINK` | unset | 1, all | `1`: skips one-time movies. `all`: also skips looping menu backgrounds, which stay dark |
 | `PROJECT_SKIP_INTRO` | unset | 0, 1 | Skips only the intro movie |
 | `PROJECT_WARM` | unset | 0, 1 | `0`: no pipeline preparation before start |
-| `PROJECT_WARM_JOBS` | unset | 1 to 64 | Pipeline preparation processes. Unset: half the logical processors, at least 1 and at most 16, limited by memory |
+| `PROJECT_WARM_JOBS` | unset | 1 to 64 | Pipeline preparation processes. Unset: half the logical processors, at least 1 and at most 16 (8 on Windows itself), limited by memory |
 | `PROJECT_WARM_SYNC` | unset | 0, 1 | `1`: syncs each prepared pipeline file to disk (slower) |
 
 A preparation worker can use two CPU threads. Too many processes can stall

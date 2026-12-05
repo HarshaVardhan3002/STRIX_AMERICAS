@@ -339,11 +339,15 @@ pub(super) fn jobs() -> usize {
     let cpus = std::thread::available_parallelism().map_or(2, |n| n.get());
     let memory = crate::host::available_physical_ram()
         .map_or(4, |n| (n.saturating_sub(8 << 30) / (768 << 20)) as usize);
-    default_jobs(cpus, memory)
+    // Natively, the driver refuses some processes a device when many ask at
+    // once (16 on a Radeon 8060S: a quarter or more of them), and their
+    // pipelines are then not made; 8 at once are all given one.
+    let most = if crate::um::under_wine() { 16 } else { 8 };
+    default_jobs(cpus, memory, most)
 }
 
-fn default_jobs(cpus: usize, memory: usize) -> usize {
-    memory.min(cpus / 2).clamp(1, 16)
+fn default_jobs(cpus: usize, memory: usize, most: usize) -> usize {
+    memory.min(cpus / 2).clamp(1, most)
 }
 
 pub(super) fn warm() -> io::Result<()> {
@@ -366,24 +370,25 @@ mod tests {
 
     #[test]
     fn reported_24_core_host_leaves_room_for_two_threads_per_worker() {
-        assert_eq!(default_jobs(24, 32), 12);
+        assert_eq!(default_jobs(24, 32, 16), 12);
     }
 
     #[test]
     fn small_hosts_keep_at_least_one_worker() {
-        assert_eq!(default_jobs(1, 8), 1);
-        assert_eq!(default_jobs(2, 8), 1);
-        assert_eq!(default_jobs(3, 8), 1);
+        assert_eq!(default_jobs(1, 8, 16), 1);
+        assert_eq!(default_jobs(2, 8, 16), 1);
+        assert_eq!(default_jobs(3, 8, 16), 1);
     }
 
     #[test]
     fn memory_still_limits_workers() {
-        assert_eq!(default_jobs(24, 4), 4);
-        assert_eq!(default_jobs(24, 0), 1);
+        assert_eq!(default_jobs(24, 4, 16), 4);
+        assert_eq!(default_jobs(24, 0, 16), 1);
     }
 
     #[test]
     fn large_hosts_keep_the_process_cap() {
-        assert_eq!(default_jobs(64, 64), 16);
+        assert_eq!(default_jobs(64, 64, 16), 16);
+        assert_eq!(default_jobs(32, 64, 8), 8);
     }
 }
