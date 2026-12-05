@@ -1899,7 +1899,14 @@ fn loose(address: u64, end: u64, unsized_ask: bool) -> Option<Arc<Shadow>> {
         map.insert((start, len), shadow.clone());
         return Some(shadow);
     }
-    let shadow = Arc::new(Shadow::hole(start, len, true)?);
+    // Natively the card does not see title memory: a copy of the window,
+    // brought up to date as any copy is (its interface vertices, say). In
+    // unified memory, memory outside it is none of the title's: zeros.
+    let shadow = if crate::um::model().sections() {
+        two_sided(start, len, true)?
+    } else {
+        Arc::new(Shadow::hole(start, len, true)?)
+    };
     note(&shadow);
     map.insert((start, len), shadow.clone());
     Some(shadow)
