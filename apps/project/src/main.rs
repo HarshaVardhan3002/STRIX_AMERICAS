@@ -9,6 +9,7 @@ mod inspect;
 mod replay;
 mod run;
 mod shader;
+mod supervise;
 mod translate;
 #[cfg(windows)]
 mod warm;
@@ -266,6 +267,10 @@ fn main() -> Result<()> {
             } else {
                 exe
             };
+            // Started by another launcher: this process stands in for run.ps1.
+            if cfg!(windows) && supervise::needed(execute) {
+                std::process::exit(supervise::run()?);
+            }
             run::run(&exe, unimplemented, strict, execute, console)
         }
         #[cfg(all(windows, feature = "diagnostics"))]

@@ -220,7 +220,9 @@ without a window.
 
 Another launcher starts the game as `project.exe run <game folder> --execute`:
 the folder's `MicrosoftGame.config` names the executable (or, without one,
-the folder's only `.exe` is taken).
+the folder's only `.exe` is taken). With no script around it, `project.exe`
+runs the game as a child and starts it again when asked, so the first start
+learns and prepares the pipelines as `play` does.
 
 If Windows refuses to run scripts, use `play.cmd`, or
 `powershell -ExecutionPolicy Bypass -File .\run.ps1 play`, or allow your own

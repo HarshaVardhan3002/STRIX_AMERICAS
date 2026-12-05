@@ -89,10 +89,12 @@ The game folder's `MicrosoftGame.config` names the executable. Without a
 manifest, the folder's only `.exe` is used. With the log in `local\run`,
 `monitor.cmd` finds and follows it by itself.
 
-A launcher that starts `project.exe` directly skips what `run.ps1` does
-around it. Settings in `run.conf` are not read, so pass them as environment
-variables (see [docs/SETTINGS.md](docs/SETTINGS.md)). Pipelines are not
-prepared first, so run `.\run.ps1 warm` once after each update.
+Started directly, `project.exe` does what `run.ps1 play` does around the
+game: the first start learns the title's pipelines, presses Enter by itself,
+closes, prepares them (several minutes with no window) and opens again. The
+screen can stay black until then: leave it alone. The in-game menu's restart
+works too. Settings in `run.conf` are not read, so pass them as environment
+variables (see [docs/SETTINGS.md](docs/SETTINGS.md)).
 
 ### 16 GB of RAM
 
