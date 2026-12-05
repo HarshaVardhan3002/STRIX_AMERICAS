@@ -498,6 +498,22 @@ struct Stage {
     made: usize,
     writing: bool,
     before: Option<super::report::Threads>,
+    /// The recording under way was asked for by F9, and how many were.
+    keyed: bool,
+    keys: usize,
+}
+
+/// F9 went down since the last present: a recording begins now, whatever
+/// the times asked (one of a slowdown as it happens).
+fn f9_pressed() -> bool {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_F9};
+    static WAS: AtomicBool = AtomicBool::new(false);
+    // SAFETY: a plain key-state query.
+    let down = unsafe { GetAsyncKeyState(i32::from(VK_F9)) } < 0;
+    down && !WAS.swap(down, Ordering::Relaxed) || {
+        WAS.store(down, Ordering::Relaxed);
+        false
+    }
 }
 
 /// The title's present came back.
@@ -512,12 +528,17 @@ pub(crate) fn presented() {
         made: 0,
         writing: false,
         before: None,
+        keyed: false,
+        keys: 0,
     });
     let mut stage = STAGE.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(&after) = asked.after.get(stage.made) else {
-        return;
-    };
-    if stage.writing || asked.started.elapsed().as_secs_f64() < after {
+    if f9_pressed() && !stage.began && !stage.writing {
+        stage.keyed = true;
+        tracing::info!("the timeline is asked for by F9 (VICTORY_TIMELINE)");
+    }
+    let after = asked.after.get(stage.made).copied();
+    let due = stage.keyed || after.is_some_and(|after| asked.started.elapsed().as_secs_f64() >= after);
+    if stage.writing || !due {
         return;
     }
     if !stage.ready {
@@ -547,11 +568,15 @@ pub(crate) fn presented() {
     stage.writing = true;
     let before = stage.before.take().unwrap_or_default();
     // Several recordings: a file each.
-    let file = match asked.after.len() {
-        1 => asked.file.clone(),
-        _ => {
-            let end = asked.file.extension().map_or("json".into(), |e| e.to_string_lossy().into_owned());
-            asked.file.with_extension(format!("{after:.0}.{end}"))
+    let ext = asked.file.extension().map_or("json".into(), |e| e.to_string_lossy().into_owned());
+    let keyed = stage.keyed;
+    let file = if keyed {
+        let secs = asked.started.elapsed().as_secs_f64();
+        asked.file.with_extension(format!("f9-{}-{secs:.0}.{ext}", stage.keys + 1))
+    } else {
+        match asked.after.len() {
+            1 => asked.file.clone(),
+            _ => asked.file.with_extension(format!("{:.0}.{ext}", after.unwrap_or(0.0))),
         }
     };
     drop(stage);
@@ -564,7 +589,12 @@ pub(crate) fn presented() {
         crate::host::timeline_restart();
         let mut stage = STAGE.lock().unwrap_or_else(|e| e.into_inner());
         (stage.began, stage.frames, stage.writing) = (false, 0, false);
-        stage.made += 1;
+        if keyed {
+            stage.keyed = false;
+            stage.keys += 1;
+        } else {
+            stage.made += 1;
+        }
     };
     if std::thread::Builder::new().name("victory-timeline".into()).spawn(write).is_err() {
         tracing::warn!("no thread to write the timeline");
