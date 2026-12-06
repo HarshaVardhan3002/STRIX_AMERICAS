@@ -986,9 +986,15 @@ pub(crate) fn title_settings() -> Option<TitleSettings> {
     TITLE.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
+/// The title's levels as last read (name, value now; empty before the first
+/// read), for the benchmark's quality sweep (`VICTORY_BENCH=builtin:quality`).
+pub fn title_levels() -> Vec<(&'static str, u32)> {
+    title_settings().map(|t| t.knobs.iter().map(|k| (k.name, k.value)).collect()).unwrap_or_default()
+}
+
 /// The menu asks for these levels (name, value) and forces immediate apply on
 /// the title's next frame/input callback if the game's settings update is idle.
-pub(crate) fn request_title_settings(changes: Vec<(&'static str, u32)>) {
+pub fn request_title_settings(changes: Vec<(&'static str, u32)>) {
     tracing::info!(?changes, "menu: the title's quality levels asked for (force apply enabled)");
     *REQUEST.lock().unwrap_or_else(|e| e.into_inner()) = Some(changes);
     *ASKED.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());

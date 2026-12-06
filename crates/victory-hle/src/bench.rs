@@ -8,6 +8,9 @@
 //! - `VICTORY_BENCH=<path.toml>` or `VICTORY_BENCH=builtin:smoke`: runs a
 //!   repeatable sequence of steps (`wait_world`, `press`, `hold`, `env`,
 //!   `teleport`, `measure`, `wait`, `exit`) or `[[spot]]` bookmarks.
+//!   `builtin:quality` stands at the spawn and lowers the title's quality
+//!   levels one step, one at a time, each measured against the levels as
+//!   they were (`BENCH_QUALITY` lines), then all that helped together.
 //! - `VICTORY_BENCH_COORDS=1`: logs the player's world coordinates every 5 s
 //!   and bookmarks the current position to `%LOCALAPPDATA%\ReVIctory\bench_bookmarks.toml`
 //!   whenever `F9` is pressed.
@@ -338,7 +341,37 @@ pub enum Step {
         settle_s: f64,
         seconds: f64,
     },
+    /// Each of the title's quality levels above 0, except `skip`, one step
+    /// lower on its own, measured against the levels as they were; then all
+    /// that saved time together (`builtin:quality`).
+    QualitySweep {
+        skip: Vec<&'static str>,
+        settle_s: f64,
+        seconds: f64,
+    },
     Exit,
+}
+
+/// Built-in quality sweep (`VICTORY_BENCH=builtin:quality`): at the spawn,
+/// noon and clear weather, each level one step lower, 6 s to settle and 12 s
+/// measured. Texture quality (memory, not time), TAA (the upscaler's input)
+/// and the compute scratch (sizes of the title's work buffers) stay, as do
+/// the levels `VICTORY_TITLE_QUALITY` holds (measure those across runs).
+pub fn builtin_quality_config() -> BenchConfig {
+    BenchConfig {
+        steps: vec![
+            Step::WaitWorld { press_a: true, timeout_s: 180.0, settle_s: 16.0 },
+            Step::Env { hour: Some(12), minute: 0, weather: Some(0) },
+            Step::FreePlayer { exit_vehicle: true, nudge_s: 1.0 },
+            Step::QualitySweep {
+                skip: vec!["textureQuality", "taa", "computeScratchQuality"],
+                settle_s: 6.0,
+                seconds: 12.0,
+            },
+            Step::Exit,
+        ],
+        ..BenchConfig::default()
+    }
 }
 
 /// Built-in smoke benchmark (`VICTORY_BENCH=builtin:smoke`).
@@ -1342,6 +1375,93 @@ mod title {
         });
     }
 
+    /// Average frames a second over `seconds` after `settle_s`.
+    fn fps_over(settle_s: f64, seconds: f64) -> f64 {
+        std::thread::sleep(Duration::from_secs_f64(settle_s.max(0.0)));
+        let (start, at) = (crate::frames_begun(), Instant::now());
+        std::thread::sleep(Duration::from_secs_f64(seconds.max(0.1)));
+        crate::frames_begun().saturating_sub(start) as f64 / at.elapsed().as_secs_f64()
+    }
+
+    /// Asks the title for these levels as the menu does, and waits up to 10 s
+    /// for the request to be taken (then 1 s for the apply).
+    fn set_levels(changes: Vec<(&'static str, u32)>) -> bool {
+        use victory_gpu::overlay::feed::{request_title_settings, title_settings_pending};
+        request_title_settings(changes);
+        let at = Instant::now();
+        while title_settings_pending() {
+            if at.elapsed() > Duration::from_secs(10) {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        std::thread::sleep(Duration::from_secs(1));
+        true
+    }
+
+    /// [`Step::QualitySweep`]: a measure of the levels as they were before
+    /// every six levels tried and after the last, each level one step lower
+    /// compared with the mean of the two around it.
+    fn quality_sweep(skip: &[&'static str], settle_s: f64, seconds: f64) {
+        let start = victory_gpu::overlay::feed::title_levels();
+        if start.is_empty() {
+            tracing::warn!("BENCH_QUALITY: the title's levels were not read (VICTORY_TITLE_SETTINGS_PROBE); no sweep");
+            return;
+        }
+        // The levels `VICTORY_TITLE_QUALITY` holds are stored again at every
+        // read of the settings (`victory_loader::title_quality`): a change of
+        // one would not be seen.
+        use victory_loader::title_quality::{asked, name_of};
+        let fixed: Vec<&'static str> = asked().into_iter().flatten().map(|s| name_of(s.offset)).collect();
+        if !fixed.is_empty() {
+            tracing::info!(?fixed, "BENCH_QUALITY: held by VICTORY_TITLE_QUALITY, not tried");
+        }
+        let tried: Vec<(&'static str, u32)> =
+            start.iter().copied().filter(|(n, v)| *v > 0 && !skip.contains(n) && !fixed.contains(n)).collect();
+        let ms = |fps: f64| if fps > 0.0 { 1000.0 / fps } else { f64::NAN };
+        let mut bases = vec![fps_over(settle_s, seconds)];
+        tracing::info!(fps = format_args!("{:.2}", bases[0]), ms = format_args!("{:.1}", ms(bases[0])), levels = tried.len(), "BENCH_QUALITY: base");
+        let mut got: Vec<(&'static str, u32, f64)> = Vec::new();
+        for (i, &(name, was)) in tried.iter().enumerate() {
+            if !set_levels(vec![(name, was - 1)]) {
+                tracing::warn!(level = name, "BENCH_QUALITY: the change was not taken in 10 s; skipped");
+                continue;
+            }
+            let fps = fps_over(settle_s, seconds);
+            got.push((name, was, fps));
+            if !set_levels(vec![(name, was)]) {
+                tracing::warn!(level = name, was, "BENCH_QUALITY: the level was not put back; the sweep ends");
+                break;
+            }
+            tracing::info!(level = name, from = was, to = was - 1, fps = format_args!("{fps:.2}"), ms = format_args!("{:.1}", ms(fps)), "BENCH_QUALITY: one step lower");
+            if (i + 1) % 6 == 0 || i + 1 == tried.len() {
+                let base = fps_over(settle_s, seconds);
+                tracing::info!(fps = format_args!("{base:.2}"), ms = format_args!("{:.1}", ms(base)), "BENCH_QUALITY: base");
+                bases.push(base);
+            }
+        }
+        let mut helped: Vec<(&'static str, u32)> = Vec::new();
+        for (i, &(name, was, fps)) in got.iter().enumerate() {
+            let g = (i / 6).min(bases.len() - 1);
+            let base = (bases[g] + bases.get(g + 1).copied().unwrap_or(bases[g])) / 2.0;
+            let saved = ms(base) - ms(fps);
+            tracing::info!(level = name, from = was, to = was - 1, saved_ms = format_args!("{saved:.2}"), base_ms = format_args!("{:.1}", ms(base)), "BENCH_QUALITY_RESULT");
+            if saved >= 0.5 {
+                helped.push((name, was - 1));
+            }
+        }
+        if helped.is_empty() || !set_levels(helped.clone()) {
+            return;
+        }
+        let fps = fps_over(settle_s, seconds);
+        tracing::info!(levels = ?helped, fps = format_args!("{fps:.2}"), ms = format_args!("{:.1}", ms(fps)), "BENCH_QUALITY: all that helped, together");
+        let back: Vec<(&'static str, u32)> = start.iter().copied().filter(|(n, _)| helped.iter().any(|h| h.0 == *n)).collect();
+        if set_levels(back) {
+            let base = fps_over(settle_s, seconds);
+            tracing::info!(fps = format_args!("{base:.2}"), ms = format_args!("{:.1}", ms(base)), "BENCH_QUALITY: base, at the end");
+        }
+    }
+
     fn load_bench_config(spec: &str) -> Result<BenchConfig, String> {
         let trimmed = spec.trim();
         if trimmed.eq_ignore_ascii_case("builtin:smoke") || trimmed.eq_ignore_ascii_case("smoke") {
@@ -1349,6 +1469,9 @@ mod title {
         }
         if trimmed.eq_ignore_ascii_case("builtin:cruise") || trimmed.eq_ignore_ascii_case("cruise") {
             return Ok(builtin_cruise_config());
+        }
+        if trimmed.eq_ignore_ascii_case("builtin:quality") || trimmed.eq_ignore_ascii_case("quality") {
+            return Ok(builtin_quality_config());
         }
         let path = Path::new(trimmed);
         let text = std::fs::read_to_string(path)
@@ -1706,6 +1829,10 @@ mod title {
                         avg_fps = format_args!("{avg_fps:.2}"),
                         "BENCH_SPOT_END"
                     );
+                }
+                Step::QualitySweep { skip, settle_s, seconds } => {
+                    tracing::info!(step = idx + 1, ?skip, settle_s, seconds, "BENCH_STEP: quality sweep");
+                    quality_sweep(skip, *settle_s, *seconds);
                 }
                 Step::Exit => {
                     tracing::info!(
