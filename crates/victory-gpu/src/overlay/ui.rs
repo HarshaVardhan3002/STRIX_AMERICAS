@@ -1876,6 +1876,7 @@ fn overlay_tab(ui: &mut egui::Ui, state: &mut MenuState, inspector: &mut Inspect
 
     section_label(ui, "Interface & Extra Tabs");
     entry_row_by_name(ui, state, "VICTORY_STARTUP_CARD", None, inspector);
+    entry_row_by_name(ui, state, "VICTORY_HIDE_CURSOR", None, inspector);
     entry_row_by_name(ui, state, "VICTORY_CHEATS", Some(("Adds Cheats tab to F1 drawer", DIM)), inspector);
     entry_row_by_name(ui, state, "VICTORY_DEV_MODE", Some(("Adds Dev telemetry, tools & deep tuning tab", DIM)), inspector);
 }
@@ -3748,9 +3749,9 @@ fn dev_tab(ui: &mut egui::Ui, stats: &Stats, actions: &mut Vec<Action>, state: &
             }
         });
 
-    // 4. Advanced Lighting Stand-in Internals (17 controls tucked cleanly here)
+    // 4. Advanced Lighting Stand-in Internals (18 controls tucked cleanly here)
     ui.add_space(4.0);
-    egui::CollapsingHeader::new(RichText::new("LIGHTING STAND-IN INTERNALS (17)").size(10.5).strong().color(ROSE_TEXT))
+    egui::CollapsingHeader::new(RichText::new("LIGHTING STAND-IN INTERNALS (18)").size(10.5).strong().color(ROSE_TEXT))
         .default_open(false)
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 4.0;
@@ -3761,6 +3762,7 @@ fn dev_tab(ui: &mut egui::Ui, stats: &Stats, actions: &mut Vec<Action>, state: &
                 "VICTORY_AMBIENT_SECONDARY",
                 "VICTORY_AMBIENT_ALPHA",
                 "VICTORY_AMBIENT_AIR",
+                "VICTORY_AMBIENT_WINDOW_AIR",
                 "VICTORY_AMBIENT_SETTLE ms",
                 "VICTORY_AMBIENT_SETTLE jump",
                 "VICTORY_REFLECT_GLASS",

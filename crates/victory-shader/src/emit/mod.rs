@@ -348,7 +348,9 @@ fn store_floor_given() {
 ///   64 the dwords of one console load read by one call for every four
 ///   (not on unless asked: `127` is every pass with it),
 ///   128 reuse identical raw SRV loads across dominated blocks within an
-///   unbroken memory region (`191` adds it to the defaults).
+///   unbroken memory region (`191` adds it to the defaults),
+///   256 loop-invariant instructions leave their loops (`319` adds it to
+///   the defaults, `511` to every pass).
 ///
 /// Part of the translation: the shader cache keys on it (`victory-gpu`'s
 /// does).

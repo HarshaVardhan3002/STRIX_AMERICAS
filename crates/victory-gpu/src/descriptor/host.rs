@@ -242,6 +242,10 @@ pub(crate) struct HostHeap {
     /// ([`HostHeap::size_is`]): the table is memory the CPU only writes, and
     /// most slots are made again with a view of the same size.
     sizes: Vec<std::sync::atomic::AtomicU32>,
+    /// Per dynamic slot, its entry in the table of strides
+    /// ([`HostHeap::size_is`]): the format kind of the typed buffer view
+    /// there (`victory_shader::emit::VIEW_INTEGER`), as `sizes`.
+    kinds: Vec<std::sync::atomic::AtomicU32>,
     /// Title slots holding buffer views. Such a view gets its host slot
     /// (and its memory a host copy) only when something reads it: a draw
     /// through a table, or [`HostHeap::buffer_slots`] for shaders that pick
@@ -3448,6 +3452,7 @@ impl HostHeap {
                 .collect(),
             strides,
             sizes: (0..if sampler { 0 } else { extra }).map(|_| std::sync::atomic::AtomicU32::new(0)).collect(),
+            kinds: (0..if sampler { 0 } else { extra }).map(|_| std::sync::atomic::AtomicU32::new(0)).collect(),
             buffers: Slots::new(count as usize),
             changed: Slots::new(count as usize),
             textures: TextureShards::new(&queued),
@@ -5412,7 +5417,8 @@ impl HostHeap {
             }
         };
         self.put(index);
-        self.size_is(index, shown_size(view, matches!(kept, Some(Some(_)))));
+        let shown = matches!(kept, Some(Some(_)));
+        self.size_is(index, shown_size(view, shown), shown_kind(view, shown));
         self.twin_made(index, kept.is_some() && twinned(view));
         self.keep(index, kept.flatten().or(stand));
     }
@@ -5481,12 +5487,13 @@ impl HostHeap {
                     tabled: None,
                 };
                 let size = shown_size(&view, kept.is_some());
-                views.made.insert(words, ListView { view, at, twin, size, kept, listed });
+                let kind = shown_kind(&view, kept.is_some());
+                views.made.insert(words, ListView { view, at, twin, size, kind, kept, listed });
             }
             let made = &views.made[&words];
             self.note_written(index);
             pending.push(self.cpu(index), views.slot(made.at));
-            self.size_is(index, made.size);
+            self.size_is(index, made.size, made.kind);
             if made.twin && twins {
                 self.note_written(self.raw + index);
                 pending.push(self.cpu(self.raw + index), views.slot(made.at + 1));
@@ -5536,18 +5543,39 @@ impl HostHeap {
     /// eyes, which other programs draw, did (capture-1 of 2026-11-28: with
     /// the size asked of the view, the same frame's face follows its
     /// controls). `VICTORY_TABLE_SIZES=0`: not entered, as before.
-    fn size_is(&self, index: u32, size: u32) {
+    ///
+    /// With it, the format kind of a typed buffer view there (`kind`,
+    /// `victory_shader::emit::VIEW_INTEGER` and `VIEW_SIGNED`; 0 for any
+    /// other view) in the table of strides, as the title's slots have it
+    /// ([`HostHeap::write_title_meta`]): a program that makes a 16-bit
+    /// typed access through a view in a table reads it there to pass an
+    /// integer view's bits rather than convert them as a float. Only the
+    /// kind: a dynamic slot's stride is its program's used-resource entry's.
+    fn size_is(&self, index: u32, size: u32, kind: u32) {
         let Some(at) = index.checked_sub(self.count) else { return };
-        let (Some(entered), Some((_, _, data))) = (self.sizes.get(at as usize), &self.strides) else {
+        let Some((_, _, data)) = &self.strides else {
             return;
         };
-        if index >= victory_shader::emit::SLOT_STRIDES_COUNT
-            || !table_sizes()
-            || entered.load(std::sync::atomic::Ordering::Relaxed) == size
-        {
+        if index >= victory_shader::emit::SLOT_STRIDES_COUNT {
             return;
         }
-        entered.store(size, std::sync::atomic::Ordering::Relaxed);
+        use std::sync::atomic::Ordering::Relaxed;
+        if let Some(entered) = self.kinds.get(at as usize)
+            && entered.load(Relaxed) != kind
+        {
+            entered.store(kind, Relaxed);
+            // SAFETY: inside the mapping (`SLOT_STRIDES_BYTES`, `index <
+            // SLOT_STRIDES_COUNT`); the slot is the caller's until its list
+            // is reset, and no list the card still runs reads it.
+            unsafe { (*data as *mut u32).add(index as usize).write_volatile(kind) };
+        }
+        let Some(entered) = self.sizes.get(at as usize) else {
+            return;
+        };
+        if !table_sizes() || entered.load(Relaxed) == size {
+            return;
+        }
+        entered.store(size, Relaxed);
         let sizes = (*data + victory_shader::emit::VIEW_SIZES as usize) as *mut u32;
         // SAFETY: inside the mapping (`SLOT_STRIDES_BYTES`); the slot is the
         // caller's until its list is reset, and no list the card still runs
@@ -5566,7 +5594,7 @@ impl HostHeap {
                 null_view_made(self.at(index));
                 self.put(index);
             }
-            self.size_is(index, 0);
+            self.size_is(index, 0, 0);
         }
         self.clear_twin(index);
         self.keep(index, None);
@@ -5815,7 +5843,7 @@ impl HostHeap {
             host.device.CreateConstantBufferView(Some(&desc), dst);
         }
         self.note_written(index);
-        self.size_is(index, desc.SizeInBytes);
+        self.size_is(index, desc.SizeInBytes, 0);
         // A program that reads it as raw bytes reads its twin.
         let has_twin = desc.SizeInBytes > 0 && index < self.twins.len() as u32;
         if has_twin {
@@ -5898,7 +5926,7 @@ impl HostHeap {
             host.device.CreateShaderResourceView(buffer, Some(&raw), twin);
         }
         self.twin_made(index, true);
-        self.size_is(index, bytes as u32);
+        self.size_is(index, bytes as u32, 0);
         self.keep(index, Some(buffer.clone()));
         true
     }
@@ -7086,6 +7114,12 @@ const fn table_sizes() -> bool {
 /// another size to mean that there is a buffer.
 fn shown_size(view: &View, shown: bool) -> u32 {
     if shown { view_size(view) } else { 0 }
+}
+
+/// [`view_kind`] of a view just made, 0 if what was made shows no resource
+/// (`shown`), as [`shown_size`].
+fn shown_kind(view: &View, shown: bool) -> u32 {
+    if shown { view_kind(view) } else { 0 }
 }
 
 /// The bytes a buffer view spans, as `getDimensions` of the raw view the

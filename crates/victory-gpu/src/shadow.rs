@@ -3633,19 +3633,23 @@ fn update_gpu_ro_bounds(all: &[(u64, u64)]) {
     GPU_READONLY_BOUNDS[1].store(hi, Ordering::Relaxed);
 }
 
-fn gpu_ro_skip_for(nvidia: bool, disabled: bool) -> bool {
-    nvidia && !disabled
+/// `setting`: `VICTORY_GPU_RO_SKIP` (`0`: never; `1`: on every card; unset:
+/// under `VICTORY_NVIDIA` only).
+fn gpu_ro_skip_for(nvidia: bool, setting: Option<&str>) -> bool {
+    match setting.map(str::trim) {
+        Some("0") => false,
+        Some("1") => true,
+        _ => nvidia,
+    }
 }
 
 /// Whether shader UAV write declarations exclude GPU-read-only sub-ranges.
-/// Strictly gated on `VICTORY_NVIDIA` (`VICTORY_GPU_RO_SKIP=0` disables it).
+/// On under `VICTORY_NVIDIA`; `VICTORY_GPU_RO_SKIP=1` turns it on for every
+/// card (to measure it on AMD, where sixmoon's default has it on), `0` off.
 fn gpu_ro_skip() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        gpu_ro_skip_for(
-            victory_shader::emit::nvidia_mode(),
-            std::env::var_os("VICTORY_GPU_RO_SKIP").is_some_and(|v| v == "0"),
-        )
+        gpu_ro_skip_for(victory_shader::emit::nvidia_mode(), std::env::var("VICTORY_GPU_RO_SKIP").ok().as_deref())
     })
 }
 
@@ -4273,6 +4277,20 @@ fn vram_window_idle_ms(
 static WINDOW_BAND: std::sync::Mutex<crate::host::RamBand> =
     std::sync::Mutex::new(crate::host::RamBand::Calm);
 
+/// Whether a shadow in `LOOSE` or `EXACT` is eligible for idle eviction while
+/// its title virtual address is still mapped.
+///
+/// Any shadow that is GPU-only or has received GPU writes (`gpu_only` or
+/// `written`) must not be evicted while its backing VA is still committed:
+/// GPU-only / write-combined-no-copyback writes are never copied back to CPU
+/// title memory, so discarding and recreating from CPU memory permanently
+/// destroys live GPU-computed state (e.g. lighting/radiance caches). Once the
+/// title unmaps the backing VA, eviction proceeds normally.
+#[inline]
+fn mapped_idle_evictable(gpu_only: bool, written: bool) -> bool {
+    !gpu_only && !written
+}
+
 /// Lets go of the copies of windows outside buffers that nothing names any
 /// more. They were never freed, and the world's streaming keeps asking for
 /// new ones: 648 windows (2.8 GB) when the cutscene began, 974 (4.3 GB)
@@ -4367,7 +4385,13 @@ pub(crate) fn let_go_idle() {
         } else {
             idle_ms
         };
-        crate::host::long_ago(s.used.load(Ordering::Relaxed), wait_ms, IDLE_FRAMES) && held_by_map_alone(map, key, s)
+        if !crate::host::long_ago(s.used.load(Ordering::Relaxed), wait_ms, IDLE_FRAMES)
+            || !held_by_map_alone(map, key, s)
+        {
+            return false;
+        }
+        mapped_idle_evictable(s.gpu_only, s.written.load(Ordering::Acquire))
+            || !crate::texture::committed(s.start as *const u8, 1)
     };
     {
         let map = LOOSE.read().unwrap_or_else(|e| e.into_inner());
@@ -8555,6 +8579,8 @@ fn evict_exact_shard(shard: &mut ExactShard, now: u64, budget: usize) -> Vec<Arc
         used.load(Ordering::Relaxed) + lately <= now
             && Arc::strong_count(shadow) <= 1
             && crate::host::references(&shadow.buffer) <= 1
+            && (mapped_idle_evictable(shadow.gpu_only, shadow.written.load(Ordering::Acquire))
+                || !crate::texture::committed(shadow.start as *const u8, 1))
     };
     if let Some(after) = start {
         for (&k, (shadow, used)) in shard.map.range((std::ops::Bound::Excluded(after), std::ops::Bound::Unbounded)) {
@@ -9151,10 +9177,11 @@ mod held_tests {
 
     #[test]
     fn gpu_ro_skip_clips_readonly_subranges_only_under_nvidia_mode() {
-        assert!(!super::gpu_ro_skip_for(false, false));
-        assert!(!super::gpu_ro_skip_for(false, true));
-        assert!(super::gpu_ro_skip_for(true, false));
-        assert!(!super::gpu_ro_skip_for(true, true));
+        assert!(!super::gpu_ro_skip_for(false, None));
+        assert!(!super::gpu_ro_skip_for(false, Some("0")));
+        assert!(super::gpu_ro_skip_for(false, Some("1")));
+        assert!(super::gpu_ro_skip_for(true, None));
+        assert!(!super::gpu_ro_skip_for(true, Some("0")));
         let ro = [(0x376b_0000, 0x3910_0000), (0x4000_0000, 0x4100_0000)];
         assert_eq!(super::writable_subranges_from(&ro, 0x3910_0000, 0x0010_0000), None);
         assert_eq!(
@@ -9170,6 +9197,14 @@ mod held_tests {
         assert_eq!(super::exact_spare_most(true), super::EXACT_SPARE_MOST_LIMITED);
         assert!(super::exact_spare_most(true) > 0);
         assert!(super::exact_spare_most(true) < super::exact_spare_most(false));
+    }
+
+    #[test]
+    fn mapped_idle_eviction_never_drops_gpu_written_shadows() {
+        assert!(super::mapped_idle_evictable(false, false));
+        assert!(!super::mapped_idle_evictable(true, false));
+        assert!(!super::mapped_idle_evictable(false, true));
+        assert!(!super::mapped_idle_evictable(true, true));
     }
 }
 #[cfg(test)]

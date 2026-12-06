@@ -852,6 +852,41 @@ fn integer_typed_buffer_views_are_marked_in_the_table_of_strides() {
     assert_eq!(view_stride(&uav(12, 0, 0)), Some(8));
 }
 
+/// A dynamic slot, the kind of slot tables are made in, enters the format
+/// kind of its typed buffer view in the table of strides beside its size,
+/// as the title's slots do: a 16-bit typed access through a table view of
+/// an integer format reads it there. A view that shows nothing enters 0.
+#[test]
+fn dynamic_slots_enter_their_views_format_kind() {
+    use victory_shader::emit::{VIEW_INTEGER, VIEW_SIGNED, VIEW_SIZES};
+    let uav = |format| View::Unordered(0, 0, Some([format, 1, 0, 0, 64, 0, 0, 0, 0, 0]));
+    assert_eq!(shown_kind(&uav(12), true), VIEW_INTEGER, "R16G16B16A16_UINT");
+    assert_eq!(shown_kind(&uav(14), true), VIEW_INTEGER | VIEW_SIGNED, "R16G16B16A16_SINT");
+    assert_eq!(shown_kind(&uav(10), true), 0, "R16G16B16A16_FLOAT");
+    assert_eq!(shown_kind(&uav(12), false), 0, "a view that shows nothing");
+    let Some(heap) = HostHeap::new(false, 8) else {
+        return; // no host GPU
+    };
+    let Some(&(_, _, data)) = heap.strides.as_ref() else {
+        return; // a heap without the table
+    };
+    let index = heap.dynamic(1).expect("a dynamic slot");
+    // SAFETY: the table's mapping, `SLOT_STRIDES_BYTES` long; `index` is
+    // inside it.
+    let read = |at: usize| unsafe { (data as *const u32).add(at).read_volatile() };
+    let sizes = VIEW_SIZES as usize / 4;
+    heap.size_is(index, 512, VIEW_INTEGER | VIEW_SIGNED);
+    assert_eq!(read(index as usize), VIEW_INTEGER | VIEW_SIGNED, "the kind in the strides' word");
+    assert_eq!(read(sizes + index as usize), 512);
+    heap.size_is(index, 512, 0);
+    assert_eq!(read(index as usize), 0, "a float view's slot made again");
+    heap.size_is(index, 0, 0);
+    assert_eq!(read(sizes + index as usize), 0);
+    // A title slot is not a dynamic one: its entry is the title's meta's.
+    heap.size_is(0, 64, VIEW_INTEGER);
+    assert_eq!(read(0), 0);
+}
+
 /// What may stand for a texture that is not there yet: one of its kind in
 /// another place or size; another one only if asked; nothing a shader
 /// cannot read in its place.

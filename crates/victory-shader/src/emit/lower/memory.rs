@@ -2416,10 +2416,19 @@ impl<'a> Lower<'a> {
     }
 
     /// Whether the typed buffer view `src` names is one of an integer format,
-    /// and whether a signed one, as [`Self::slot_stride`] (`None`: a view the
-    /// program does not pick from the heap).
+    /// and whether a signed one, read from the host's table by heap slot
+    /// (`None`: a view neither picked from the heap nor in a table).
+    ///
+    /// Views in tables too: the host enters the kind of every buffer view it
+    /// makes, in the title's slots and in the dynamic ones tables are made
+    /// in. Before, only views picked from the heap were looked up, and a
+    /// d16 access through a table view of a `UINT` or `SINT` format went
+    /// the float way: an f32-to-f16 conversion of the integer's bits read
+    /// as a float, which is a denormal and gives 0, on every host whose
+    /// compiler does not join the load and the conversion into one d16
+    /// load (WARP, NVIDIA).
     pub(super) fn integer_view(&mut self, src: &Source) -> Result<Option<(V, V)>, Why> {
-        let Some(word) = self.slot_word(src)? else {
+        let Some(word) = self.slot_dword(src, 0, true)? else {
             return Ok(None);
         };
         let c = self.cur;
@@ -2435,30 +2444,32 @@ impl<'a> Lower<'a> {
     /// The host's word for the buffer view `src` names: its stride and
     /// format kind ([`super::super::shader::SLOT_STRIDES`]).
     pub(super) fn slot_word(&mut self, src: &Source) -> Result<Option<V>, Why> {
-        self.slot_dword(src, 0)
+        self.slot_dword(src, 0, false)
     }
 
     /// The bytes the buffer view `src` names spans, as [`Self::slot_word`]
     /// ([`super::super::shader::VIEW_SIZES`]).
     pub(super) fn slot_size(&mut self, src: &Source) -> Result<Option<V>, Why> {
-        self.slot_dword(src, super::super::shader::VIEW_SIZES)
+        self.slot_dword(src, super::super::shader::VIEW_SIZES, true)
     }
 
     /// The dword of the host's table that begins at byte `table` of the
     /// [`super::super::shader::SLOT_STRIDES`] buffer for the view `src` names, if
-    /// the program picks it from the view heap.
-    pub(super) fn slot_dword(&mut self, src: &Source, table: u32) -> Result<Option<V>, Why> {
+    /// the program picks it from the view heap, or with `tables` also if the
+    /// view is in a table.
+    pub(super) fn slot_dword(&mut self, src: &Source, table: u32, tables: bool) -> Result<Option<V>, Why> {
         let Source::Loaded { load, first } = src else {
             return Ok(None);
         };
-        // A size also of a view in a table: its heap slot is the table's
-        // place plus the entry's, as its handle's (`heap_index`). (Strides
-        // of views in tables are their used-resource entries'.)
+        // A size or a format kind also of a view in a table: its heap slot
+        // is the table's place plus the entry's, as its handle's
+        // (`heap_index`). (Strides of views in tables are their
+        // used-resource entries'.)
         let heap = self
             .scalar
             .get(load)
             .and_then(|a| self.x.native.layout.get(a.param))
-            .is_some_and(|p| p.root == RootType::ResourceHeap || (table != 0 && p.root == RootType::Table));
+            .is_some_and(|p| p.root == RootType::ResourceHeap || (tables && p.root == RootType::Table));
         if !heap {
             return Ok(None);
         }

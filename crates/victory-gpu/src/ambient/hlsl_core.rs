@@ -41,6 +41,9 @@ pub(super) const SOURCE: &str = r#"
 // Stats slot storing the interior-only temporal mean RGB + slowly decaying
 // window/daylight portal memory (`w`) so camera rotation never darkens rooms.
 #define INT_MEAN_AT 240
+// Stats slot storing the share of the 64x36 cells that are interior this
+// frame (`mean`), read by the volume passes for `VICTORY_AMBIENT_WINDOW_AIR`.
+#define INDOOR_AT 48
 
 cbuffer Set : register(b0) {
     float level; float constant; float strength; float radius;
@@ -295,6 +298,7 @@ void mean(uint3 gtid : SV_GroupThreadID) {
     uint int_cnt = gs_icnt[0].x;
     uint ext_cnt = gs_icnt[0].y;
     uint sky_cnt = gs_icnt[0].z;
+    stats.Store(INDOOR_AT, asuint(float(int_cnt) / float(CELLS)));
     bool in_room = robust && int_cnt >= (CELLS / 8u);
     float a = max(dot(now, LUMA), 1e-5), b = max(dot(was.rgb, LUMA), 1e-5);
     float eff_jump = in_room && jump > 0.0 ? max(jump, 12.0) : jump;

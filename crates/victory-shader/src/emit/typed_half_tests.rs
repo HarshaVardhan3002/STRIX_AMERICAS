@@ -95,12 +95,14 @@ fn run_typed(
                     other => panic!("unexpected user data {other:?}"),
                 };
             }
+            let mut roots = vec![(0, Root::Constants(ud))];
+            roots.extend(slot_table(shader, data, format));
             let out = host
                 .dispatch(
                     &root,
                     &pso,
                     &Dispatch {
-                        roots: vec![(0, Root::Constants(ud))],
+                        roots,
                         views: &[View::RawUav(1), View::TypedUav { data, format, bytes }],
                         samplers: &[],
                         groups: [1, 1, 1],
@@ -110,6 +112,37 @@ fn run_typed(
             check(label, index, out[0][0], &out[1]);
         }
     }
+}
+
+/// The host's table by heap slot (`shader::SLOT_STRIDES`) for the two views
+/// [`run_typed`] makes, with its root parameter index, if `shader` reads it:
+/// the format kind of the typed view at heap slot 1 (`VIEW_INTEGER`, with
+/// `VIEW_SIGNED` for `SINT`), as the GPU side enters it for a view in a
+/// table, and the sizes of both. The harness's root signature lists the
+/// user data first, then root views by slot and kind.
+fn slot_table(shader: &HostShader, data: &[u32], format: DXGI_FORMAT) -> Option<(u32, Root)> {
+    use super::{SLOT_STRIDES, VIEW_INTEGER, VIEW_SIGNED, VIEW_SIZES};
+    if !shader.root_srvs.contains(&SLOT_STRIDES) {
+        return None;
+    }
+    let mut params: Vec<(u8, u8)> = (shader.root_cbvs.iter().map(|&r| (r, 0)))
+        .chain(shader.root_srvs.iter().map(|&r| (r, 1)))
+        .chain(shader.root_uavs.iter().map(|&r| (r, 2)))
+        .collect();
+    params.sort_unstable();
+    params.dedup();
+    let at = params.iter().position(|&p| p == (SLOT_STRIDES, 1))?;
+    let kind = match format {
+        DXGI_FORMAT_R16G16B16A16_UINT | DXGI_FORMAT_R16_UINT => VIEW_INTEGER,
+        DXGI_FORMAT_R16G16B16A16_SINT => VIEW_INTEGER | VIEW_SIGNED,
+        _ => 0,
+    };
+    let sizes = VIEW_SIZES as usize / 4;
+    let mut table = vec![0u32; sizes + 2];
+    table[1] = kind;
+    table[sizes] = 4;
+    table[sizes + 1] = 4 * data.len() as u32;
+    Some((1 + at as u32, Root::View { srv: true, data: table }))
 }
 
 /// Element 0: 1, 1.0 (f16), 0x8001, 0xFFFF; element 1: 5, 0x400, 0x7BFF,
@@ -152,13 +185,13 @@ fn d16_accesses_of_an_integer_table_view_move_integers_on_the_hardware_adapter()
 
 /// [`d16_accesses_of_an_integer_table_view_move_integers_on_the_hardware_adapter`]
 /// on WARP too, which follows D3D12's rules: a float load of an integer view
-/// gives the integer's bits, which the translation converts to f16 as a
-/// float (a denormal: 0). Known to fail there: the translation knows the
-/// format of views the program picks from the heap (`VIEW_INTEGER`), not of
-/// those in its tables; hosts whose compiler does not join the two (WARP,
-/// possibly others) read zeros for the face network's halves and tables.
+/// gives the integer's bits, which a translation that took them for a float
+/// converted to f16 as one (a denormal: 0). The translation reads the format
+/// kind of a view in a table from the host's table by heap slot
+/// (`VIEW_INTEGER`), as of a view picked from the heap, and passes the bits;
+/// before, hosts whose compiler does not join the load and the conversion
+/// (WARP, NVIDIA) read zeros there.
 #[test]
-#[ignore = "fails on WARP: d16 accesses of integer views in tables"]
 fn d16_accesses_of_an_integer_table_view_move_integers_on_warp() {
     d16_integer_cases(true);
 }

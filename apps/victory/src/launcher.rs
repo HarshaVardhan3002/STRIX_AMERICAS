@@ -24,21 +24,28 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use anyhow::{Context, Result};
 use choices::Choices;
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, HWND};
+use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND};
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation, SetInformationJobObject,
     TerminateJobObject,
 };
+use windows_sys::Win32::System::Threading::CreateMutexW;
 #[cfg(test)]
 use windows_sys::Win32::System::Threading::{
     CREATE_NEW_CONSOLE, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, GetExitCodeProcess, INFINITE,
     PROCESS_INFORMATION, STARTUPINFOW, WaitForSingleObject,
 };
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    AllowSetForegroundWindow, BringWindowToTop, FindWindowW, GetWindowThreadProcessId, IsIconic,
+    SW_RESTORE, SW_SHOW, SetForegroundWindow, ShowWindow,
+};
 
 /// How the launcher calls the title's executable (it finds the file from the
 /// game's `MicrosoftGame.config`; the repository does not name it).
-const TITLE: &str = "the game's executable";
+const TITLE: &str = "the title's executable";
+pub(super) const LAUNCHER_CLASS: &str = "ReVIctoryLauncher";
+const SINGLE_INSTANCE_MUTEX: &str = "Local\\ReVIctoryLauncherSingleInstance";
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const CANCELLED_CODE: u32 = 0xC000_013A;
 static BUSY: AtomicBool = AtomicBool::new(false);
@@ -1054,8 +1061,78 @@ Everything is made before the game starts,              so that it does not stop
     Ok(child.wait()?.code().unwrap_or(-1) as u32)
 }
 
-/// Shows the launcher until it is closed.
+/// Holds the per-session named mutex for the active launcher instance.
+struct SingleInstanceGuard(HANDLE);
+
+impl Drop for SingleInstanceGuard {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: mutex handle owned exclusively by this guard.
+            unsafe { CloseHandle(self.0) };
+        }
+    }
+}
+
+/// Attempts to claim the named single-instance mutex.
+/// Returns `Some(guard)` if this process is the primary launcher instance,
+/// or `None` if another launcher instance already holds the mutex.
+fn acquire_single_instance(mutex_name: &str) -> Option<SingleInstanceGuard> {
+    let name = wide(mutex_name);
+    // SAFETY: valid NUL-terminated UTF-16 mutex name; null security attributes.
+    let handle = unsafe { CreateMutexW(null(), 0, name.as_ptr()) };
+    if handle.is_null() {
+        // Fail open so a strange OS mutex error never prevents launching.
+        return Some(SingleInstanceGuard(std::ptr::null_mut()));
+    }
+    // SAFETY: `GetLastError` immediately inspects the `CreateMutexW` result on this thread.
+    if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+        // SAFETY: duplicate handle returned by `CreateMutexW`; close before exiting.
+        unsafe { CloseHandle(handle) };
+        return None;
+    }
+    Some(SingleInstanceGuard(handle))
+}
+
+/// Finds the existing launcher window (retrying briefly if it is still starting)
+/// and restores / brings it to the foreground.
+fn focus_existing_launcher() {
+    let class = wide(LAUNCHER_CLASS);
+    let mut hwnd: HWND = std::ptr::null_mut();
+    for _ in 0..20 {
+        // SAFETY: valid NUL-terminated class name; null window title matches any title.
+        hwnd = unsafe { FindWindowW(class.as_ptr(), null()) };
+        if !hwnd.is_null() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    if hwnd.is_null() {
+        return;
+    }
+    // SAFETY: `hwnd` is a top-level launcher window discovered by `FindWindowW`.
+    unsafe {
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        if pid != 0 {
+            AllowSetForegroundWindow(pid);
+        }
+        if IsIconic(hwnd) != 0 {
+            ShowWindow(hwnd, SW_RESTORE);
+        } else {
+            ShowWindow(hwnd, SW_SHOW);
+        }
+        BringWindowToTop(hwnd);
+        SetForegroundWindow(hwnd);
+    }
+}
+
+/// Shows the launcher until it is closed. If another launcher instance is
+/// already open, brings that window to the front and exits.
 pub(crate) fn run() -> Result<()> {
+    let Some(_instance) = acquire_single_instance(SINGLE_INSTANCE_MUTEX) else {
+        focus_existing_launcher();
+        return Ok(());
+    };
     window::run()
 }
 
@@ -1147,5 +1224,15 @@ mod tests {
             std::fs::metadata(dir.path().join(FIDELITYFX[0].name)).unwrap().len(),
             FIDELITYFX[0].raw_len as u64
         );
+    }
+
+    #[test]
+    fn single_instance_mutex_blocks_second_holder_and_releases_on_drop() {
+        let name = format!("Local\\ReVIctoryLauncherTest_{}", std::process::id());
+        let first = acquire_single_instance(&name);
+        assert!(first.is_some(), "first acquisition should succeed");
+        assert!(acquire_single_instance(&name).is_none(), "second acquisition while held must fail");
+        drop(first);
+        assert!(acquire_single_instance(&name).is_some(), "acquisition should succeed after drop");
     }
 }

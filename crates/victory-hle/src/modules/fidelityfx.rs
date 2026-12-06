@@ -19,6 +19,13 @@
 //! generation of our own (`VICTORY_FSR_FRAMEGEN`, `victory_gpu::framegen`)
 //! takes each upscaling's depth, motion vectors and camera values for its
 //! prepare pass, recorded right behind it on the title's list.
+//!
+//! FSR 4's own exposure and the pre-exposure it is told can be changed
+//! (`VICTORY_FSR_AUTO_EXPOSURE`, `VICTORY_FSR_PRE_EXPOSURE`; each off without
+//! it) from lobomfz/VIctory-xmem PR #442 (GPL-3.0, head 66ca20c). There, FSR
+//! 4's INT8 build (RDNA 3) rendered shade at about half its brightness; made
+//! without its own exposure, or given a pre-exposure of 0.25, the shade came
+//! back level. RDNA 4 was not verified there, so both stay off by default.
 #![allow(non_snake_case)]
 // Title code calls these through its import table.
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
@@ -728,6 +735,79 @@ fn host_state(state: u32) -> Option<u32> {
     })
 }
 
+/// The upscaler's own exposure: a creation flag the title sets (its flags are
+/// 0x29: HDR, inverted depth, own exposure).
+const AUTO_EXPOSURE: u32 = 0x20;
+
+/// `VICTORY_FSR_AUTO_EXPOSURE=0`: the host's upscaler is made without its own
+/// exposure, which the title asks for. FSR 4's INT8 build (RDNA 3) works its
+/// input out with it and the shade comes out at about half its brightness;
+/// without it, at 1 (or with the pre-exposure below), it comes out at 80-90%.
+/// Unset, empty or `1`: off; anything else is ignored, said why.
+fn without_auto_exposure() -> bool {
+    static OFF: OnceLock<bool> = OnceLock::new();
+    *OFF.get_or_init(|| {
+        let set = std::env::var("VICTORY_FSR_AUTO_EXPOSURE").ok();
+        match auto_exposure_off(set.as_deref()) {
+            Some(true) => {
+                tracing::info!("FidelityFX: the upscaler is made without its own exposure (VICTORY_FSR_AUTO_EXPOSURE=0)");
+                true
+            }
+            Some(false) => false,
+            None => {
+                tracing::warn!(
+                    value = set.as_deref().unwrap_or(""),
+                    "VICTORY_FSR_AUTO_EXPOSURE ignored: only 0 turns the upscaler's own exposure off"
+                );
+                false
+            }
+        }
+    })
+}
+
+/// What `VICTORY_FSR_AUTO_EXPOSURE` says: `Some(true)` for `0` (made without
+/// its own exposure), `Some(false)` for unset, empty or `1`, `None` for a
+/// value it does not take (said why by [`without_auto_exposure`]).
+fn auto_exposure_off(set: Option<&str>) -> Option<bool> {
+    match set.map(str::trim) {
+        None | Some("" | "1") => Some(false),
+        Some("0") => Some(true),
+        Some(_) => None,
+    }
+}
+
+/// `VICTORY_FSR_PRE_EXPOSURE=<value>`: the pre-exposure every upscaling
+/// tells the host, in place of the title's (it sends 1). The upscaler divides
+/// its input by it and multiplies its output by it again, so the picture keeps
+/// its level; below 1 it works on brighter values, which FSR 4's INT8 build
+/// keeps more of in the shade (0.25 with `VICTORY_FSR_AUTO_EXPOSURE=0`: the
+/// shade as without FSR). Unset or empty: the title's own; a value that is not
+/// a number above 0 is ignored, said why.
+fn pre_exposure() -> Option<f32> {
+    static PRE: OnceLock<Option<f32>> = OnceLock::new();
+    *PRE.get_or_init(|| {
+        let set = std::env::var("VICTORY_FSR_PRE_EXPOSURE").ok();
+        if set.as_deref().unwrap_or("").trim().is_empty() {
+            return None;
+        }
+        let pre = pre_exposure_value(set.as_deref());
+        match pre {
+            Some(pre) => tracing::info!(pre, "FidelityFX: pre-exposure set (VICTORY_FSR_PRE_EXPOSURE)"),
+            None => tracing::warn!(
+                value = set.as_deref().unwrap_or("").trim(),
+                "VICTORY_FSR_PRE_EXPOSURE ignored: it takes a number above 0 (0 does not turn it off); the title's own is kept"
+            ),
+        }
+        pre
+    })
+}
+
+/// `spec` as a pre-exposure: a finite number above 0; unset or empty is
+/// `None` (the title's own).
+fn pre_exposure_value(spec: Option<&str>) -> Option<f32> {
+    spec?.trim().parse::<f32>().ok().filter(|pre| pre.is_finite() && *pre > 0.0)
+}
+
 fn halton(mut index: i32, base: i32) -> f32 {
     let mut f = 1.0f32;
     let mut r = 0.0f32;
@@ -819,6 +899,9 @@ extern "C" fn ffxCreateContext(
     {
         tracing::info!(asked = ?upscale.max_render, to = ?want, "FidelityFX: the upscaler's largest render size raised to VICTORY_FSR_RENDER_SCALE's");
         upscale.max_render = [upscale.max_render[0].max(want[0]), upscale.max_render[1].max(want[1])];
+    }
+    if without_auto_exposure() {
+        upscale.flags &= !AUTO_EXPOSURE;
     }
     let mut backend = Box::new(Backend {
         header: Header {
@@ -1501,6 +1584,9 @@ fn record_dispatch_before(
     }).collect::<Vec<_>>(), "FidelityFX: first upscaling, host formats of its textures");
 
     dispatch.list = list.commands().as_raw();
+    if let Some(pre) = pre_exposure() {
+        dispatch.settings[3] = pre.to_bits();
+    }
     // SAFETY: the PC dispatch on host objects. The context is live and locked.
     let code = unsafe { (host.dispatch)(context, &raw mut dispatch.header) };
     (
@@ -1555,6 +1641,8 @@ fn record_dispatch_after(
                 backing_extents = ?outcome.backing_extents,
                 jitter = ?dispatch.jitter,
                 motion_vector_scale = ?dispatch.motion_scale,
+                pre_exposure = f32::from_bits(dispatch.settings[3]),
+                flags = format_args!("{:#x}", ctx.creation.description.flags),
                 "FidelityFX recorded the title's temporal dispatch"
             );
         });
@@ -1849,5 +1937,33 @@ mod tests {
         assert_eq!(host_state(0x2), Some(0x8));
         assert_eq!(host_state(0x200), Some(0x10));
         assert_eq!(host_state(0x14), None);
+    }
+
+    /// The exposure switches: `VICTORY_FSR_AUTO_EXPOSURE=0` clears only the
+    /// own-exposure flag, and a pre-exposure above 0 replaces the title's;
+    /// everything else is ignored, said why.
+    #[test]
+    fn the_exposure_switches_parse_and_clear_the_right_flag() {
+        // The title's 0x29 keeps HDR and inverted depth when own exposure goes.
+        assert_eq!(AUTO_EXPOSURE, 0x20);
+        assert_eq!(0x29 & !AUTO_EXPOSURE, 0x9);
+        assert_eq!(auto_exposure_off(None), Some(false));
+        for set in ["", " ", "1", " 1 "] {
+            assert_eq!(auto_exposure_off(Some(set)), Some(false), "{set:?}");
+        }
+        for set in ["0", " 0 "] {
+            assert_eq!(auto_exposure_off(Some(set)), Some(true), "{set:?}");
+        }
+        for set in ["2", "off", "false", "no", "ON"] {
+            assert_eq!(auto_exposure_off(Some(set)), None, "{set:?}");
+        }
+        assert_eq!(pre_exposure_value(None), None);
+        assert_eq!(pre_exposure_value(Some("")), None);
+        assert_eq!(pre_exposure_value(Some("0.25")), Some(0.25));
+        assert_eq!(pre_exposure_value(Some(" 2 ")), Some(2.0));
+        assert_eq!(pre_exposure_value(Some("1")), Some(1.0));
+        for set in ["0", "0.0", "-1", "nan", "inf", "abc"] {
+            assert_eq!(pre_exposure_value(Some(set)), None, "{set:?}");
+        }
     }
 }

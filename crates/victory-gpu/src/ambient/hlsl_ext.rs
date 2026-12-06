@@ -28,6 +28,7 @@ pub(super) const SOURCE_EXT: &str = r#"
 #define PROBE_AT 208
 #define BOUNCE_AT 224
 #define INT_MEAN_AT 240
+#define INDOOR_AT 48
 #define OUT_FROM 0.1
 #define OUT_TO 0.25
 #define LIT_FROM 0.02
@@ -237,6 +238,59 @@ float cached_interior_at(float2 uv, float ref_z) {
         wsum += w;
     }
     return wsum > 0.0 ? saturate(isum / wsum) : 0.0;
+}
+
+// `VICTORY_AMBIENT_WINDOW_AIR`: with the camera in a room, a column that sees
+// the outdoors through a window or open door still holds the room's air in
+// front of the glass. The volume passes bound those froxels like the room's,
+// up to the window's depth; the outdoors beyond it is left alone.
+//
+// How much of the view is indoors: the interior share of the cells `mean`
+// counted this frame (one value per frame, `stats[INDOOR_AT]`).
+float window_air_weight() {
+    if (extra_u == 0u) return 0.0;
+    return smoothstep(0.45, 0.75, asfloat(stats.Load(INDOOR_AT)));
+}
+
+// The depth of the opening a window column looks through: the farthest
+// interior surface around it (the wall or frame the window sits in), from the
+// exact stencil cache; 0 when none is near.
+float window_depth(float2 uv) {
+    int2 c = int2(uv * float2(CACHED_W, CACHED_H));
+    float z = 0.0;
+    // Rings out to about a fifth of the view, so the middle of a door seen
+    // up close finds its frame too.
+    static const int RINGS[4] = { 16, 40, 80, 140 };
+    for (int ring = 0; ring < 4 && z <= 0.0; ring++) {
+        int r = RINGS[ring];
+        for (int k = 0; k < 8; k++) {
+            int2 o = int2(k == 0 || k == 1 || k == 7 ? r : (k == 3 || k == 4 || k == 5 ? -r : 0),
+                          k == 1 || k == 2 || k == 3 ? r : (k == 5 || k == 6 || k == 7 ? -r : 0));
+            float sz = cached_signed_z_at(c + o);
+            if (sz < 0.0) z = max(z, -sz);
+        }
+    }
+    return z;
+}
+
+// The view depth of a froxel slice. The title's own slice distribution is
+// not read here: an exponential one from the camera's near plane to
+// WINDOW_AIR_FAR metres, the usual froxel layout, is assumed; the fade below
+// leaves a margin either side of the window.
+#define WINDOW_AIR_FAR 128.0
+float slice_depth(float slice, float slices) {
+    float n = max(near, 0.05);
+    return n * pow(WINDOW_AIR_FAR / n, (slice + 0.5) / slices);
+}
+
+// How much a froxel of a window column is the room's air: 1 in front of the
+// opening, fading to 0 just past it.
+float window_air_at(float2 uv, float slice, float slices, float weight) {
+    if (weight <= 0.0) return 0.0;
+    float zw = window_depth(uv);
+    if (zw <= 0.0) return 0.0;
+    float z = slice_depth(slice, slices);
+    return weight * (1.0 - smoothstep(zw * 0.95, zw * 1.15, z));
 }
 
 // 3x3 column interior summary for 3D volume/froxel passes (alpha & air).
@@ -1319,6 +1373,8 @@ void bound_alpha_ext(uint3 at : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
     bool has_st = stencil_cache_ready();
     float col_int = has_st ? cached_col_interior(uv) : 0.0;
     float int_w = has_st ? smoothstep(0.25, 0.65, col_int) : 0.0;
+    if (has_st && int_w < 1.0)
+        int_w = max(int_w, window_air_at(uv, float(at.z), float(d), window_air_weight()));
     // When exact interior stencil is cached, leave exterior/underwater/sky
     // froxels 100% untouched so underwater or night scenes never get 32x16
     // blocky dark squares from low sky/diffuse readings.
@@ -1408,6 +1464,8 @@ void clear_air_ext(uint3 at : SV_DispatchThreadID) {
     bool has_st = stencil_cache_ready();
     float col_int = has_st ? cached_col_interior(uv) : 0.0;
     float int_w = has_st ? smoothstep(0.25, 0.65, col_int) : 1.0;
+    if (has_st && int_w < 1.0)
+        int_w = max(int_w, window_air_at(uv, float(at.z), float(d), window_air_weight()));
     // Only act on interior columns when stencil cache is active, leaving
     // outdoor atmosphere, underwater scattering, and volumetric sunlight rays 100% untouched.
     if (has_st && int_w <= 0.0) return;

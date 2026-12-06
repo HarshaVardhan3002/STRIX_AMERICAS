@@ -1244,3 +1244,96 @@ fn extended_peepholes_and_fp16_finiteness() {
         .count();
     assert_eq!(fptruncs, 1, "expected FpTrunc(FpExt(h)) -> h");
 }
+
+/// A loop whose body computes the same from values made before it, and
+/// values that change each turn: only the first kind leaves.
+#[test]
+fn loop_invariants_leave_their_loop_and_the_rest_stays() {
+    let Kit { mut m, b, pure, reads, writes } = kit();
+    let i32t = m.int(32);
+    let (zero, one, seven) = (m.i32(0), m.i32(1), m.i32(7));
+    let outside = m.call(b, reads, vec![zero, one]);
+    let (head, exit) = (m.new_block(), m.new_block());
+    m.terminate(b, Term::Br(head));
+    let count = m.phi(head, i32t);
+    // Invariant: from `outside` and constants, a chain of two.
+    let inv = m.bin(head, Bin::Mul, outside, seven);
+    let inv2 = m.call(head, pure, vec![inv, one]);
+    // Not invariant: reads memory, depends on the counter, divides by a
+    // value that may be zero.
+    let read = m.call(head, reads, vec![zero, one]);
+    let next = m.bin(head, Bin::Add, count, inv2);
+    let div = m.bin(head, Bin::UDiv, seven, outside);
+    m.call(head, writes, vec![read, div]);
+    let more = m.cmp(head, pred::IULT, next, seven);
+    m.terminate(head, Term::CondBr(more, head, exit));
+    m.set_phi(count, vec![(zero, b), (next, head)]);
+    m.terminate(exit, Term::Ret);
+    m.optimise(LICM);
+    assert_eq!(body(&m, b), 3, "the read before the loop and the two that left it");
+    assert_eq!(body(&m, head), 5, "the read, the step, the division, the store and the test");
+    m.write();
+}
+
+/// A loop entered from a branch gets a block of its own for what leaves it,
+/// and the head's join names that block.
+#[test]
+fn a_loop_entered_from_a_branch_gets_a_block_before_it() {
+    let Kit { mut m, b, reads, writes, .. } = kit();
+    let i32t = m.int(32);
+    let (zero, one, seven) = (m.i32(0), m.i32(1), m.i32(7));
+    let outside = m.call(b, reads, vec![zero, one]);
+    let (head, exit) = (m.new_block(), m.new_block());
+    let enter = m.cmp(b, pred::IULT, outside, seven);
+    m.terminate(b, Term::CondBr(enter, head, exit));
+    let _ = enter;
+    let count = m.phi(head, i32t);
+    let inv = m.bin(head, Bin::Add, outside, seven);
+    let next = m.bin(head, Bin::Add, count, inv);
+    m.call(head, writes, vec![next, one]);
+    let more = m.cmp(head, pred::IULT, next, seven);
+    m.terminate(head, Term::CondBr(more, head, exit));
+    m.set_phi(count, vec![(zero, b), (next, head)]);
+    m.terminate(exit, Term::Ret);
+    let blocks = m.blocks.len();
+    m.optimise(LICM);
+    assert_eq!(m.blocks.len(), blocks + 1, "the block before the loop");
+    let before = blocks;
+    assert_eq!(body(&m, before), 1, "the sum that left");
+    assert!(matches!(m.blocks[before].term, Some(Term::Br(t)) if t == head));
+    assert!(matches!(m.blocks[b].term, Some(Term::CondBr(_, t, f)) if t == before && f == exit));
+    let V::Inst(p) = count else { panic!() };
+    let Op::Phi(incoming) = &m.insts[p as usize].op else { panic!() };
+    assert!(incoming.iter().any(|&(_, from)| from == before) && incoming.iter().all(|&(_, from)| from != b));
+    m.write();
+}
+
+/// Nothing behind a branch inside the loop leaves it but plain arithmetic,
+/// and nothing after a call with an effect is taken to run every time.
+#[test]
+fn only_safe_instructions_leave_from_behind_a_branch() {
+    let Kit { mut m, b, pure, reads, writes } = kit();
+    let i32t = m.int(32);
+    let (zero, one, seven) = (m.i32(0), m.i32(1), m.i32(7));
+    let outside = m.call(b, reads, vec![zero, one]);
+    let (head, then, latch, exit) = (m.new_block(), m.new_block(), m.new_block(), m.new_block());
+    m.terminate(b, Term::Br(head));
+    let count = m.phi(head, i32t);
+    let test = m.cmp(head, pred::IULT, count, seven);
+    m.terminate(head, Term::CondBr(test, then, latch));
+    // Behind the branch: arithmetic leaves, a divide by an unknown stays.
+    let arith = m.bin(then, Bin::Xor, outside, seven);
+    let math = m.call(then, pure, vec![arith, one]);
+    let div = m.bin(then, Bin::URem, seven, outside);
+    m.call(then, writes, vec![math, div]);
+    m.terminate(then, Term::Br(latch));
+    let next = m.bin(latch, Bin::Add, count, one);
+    let more = m.cmp(latch, pred::IULT, next, seven);
+    m.terminate(latch, Term::CondBr(more, head, exit));
+    m.set_phi(count, vec![(zero, b), (next, latch)]);
+    m.terminate(exit, Term::Ret);
+    m.optimise(LICM);
+    assert_eq!(body(&m, b), 3, "the read, and the xor and the pure call that left");
+    assert_eq!(body(&m, then), 2, "the division and the store");
+    m.write();
+}

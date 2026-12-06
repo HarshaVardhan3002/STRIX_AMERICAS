@@ -1332,6 +1332,7 @@ pub fn after(list: &HostList, role: Role, views: &Views) -> bool {
             Role::Air => {
                 let mut ewords = [0u32; 16];
                 ewords[..15].copy_from_slice(&words);
+                ewords[15] = u32::from(crate::live::AMBIENT_WINDOW_AIR.get());
                 uav_barrier(l);
                 bind_ext(&ewords, views.depth, views.depth, views.depth, views.image, views.image);
                 dispatch(&pass.air_ext, w, h, views.slices.div_ceil(2));
@@ -1340,6 +1341,7 @@ pub fn after(list: &HostList, role: Role, views: &Views) -> bool {
             Role::Alpha => {
                 let mut ewords = [0u32; 16];
                 ewords[..15].copy_from_slice(&words);
+                ewords[15] = u32::from(crate::live::AMBIENT_WINDOW_AIR.get());
                 uav_barrier(l);
                 bind_ext(&ewords, views.depth, views.depth, views.depth, views.image, views.image);
                 dispatch(

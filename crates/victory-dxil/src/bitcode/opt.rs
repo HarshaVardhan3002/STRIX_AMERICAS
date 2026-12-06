@@ -1,4 +1,4 @@
-﻿//! Clean-up of a finished module before it is written: the lowering emits
+//! Clean-up of a finished module before it is written: the lowering emits
 //! one instruction after another as the console code names them, and
 //! nothing stands between it and the driver's compiler. Every pass here is
 //! exact: the module computes the same values and has the same effects for
@@ -66,13 +66,18 @@ pub const WIDE: u32 = 64;
 /// every path preserves its memory. Opt in (`VICTORY_SHADER_OPT=191`) until
 /// replay timings are verified.
 pub const DOM_LOADS: u32 = 128;
+/// Pure instructions whose operands a loop does not change leave the loop
+/// for the block before it ([`Module::licm`]; after sixmoon's and Darner's
+/// pass, GPL-3.0-or-later). Opt in (`VICTORY_SHADER_OPT=319`: the
+/// established passes and this) until it is measured.
+pub const LICM: u32 = 256;
 /// The passes over the module.
-pub const MODULE: u32 = DEAD | FOLD | REUSE | FACTS | LOADS | DOM_LOADS;
+pub const MODULE: u32 = DEAD | FOLD | REUSE | FACTS | LOADS | DOM_LOADS | LICM;
 /// Every pass.
 pub const ALL: u32 = MODULE | FIRST | WIDE;
 /// The established passes (`63`). [`WIDE`] (`127`) and [`DOM_LOADS`] (`191`)
 /// can be opted into separately via `VICTORY_SHADER_OPT`.
-pub const DEFAULT: u32 = ALL & !(WIDE | DOM_LOADS);
+pub const DEFAULT: u32 = ALL & !(WIDE | DOM_LOADS | LICM);
 
 /// What the instructions a module writes use, of the features a shader
 /// declares by flag (the validator's "flags must match usage").
@@ -237,7 +242,7 @@ pub(super) fn effect(f: &Func) -> Effect {
 impl Module {
     /// Runs the clean-up passes named in `passes` ([`ALL`]: every one).
     pub fn optimise(&mut self, passes: u32) {
-        if passes & (FOLD | REUSE | FACTS | LOADS | DOM_LOADS) != 0 {
+        if passes & (FOLD | REUSE | FACTS | LOADS | DOM_LOADS | LICM) != 0 {
             // Values merged in one round can make two joins the same in
             // the next (a loop's registers that only go round), and a
             // branch that goes one way leaves blocks with one way in.
@@ -245,9 +250,17 @@ impl Module {
                 // (What is finite is looked at again once a round has joined
                 // the values it made the same.)
                 self.nonfinite_cache = None;
-                let mut changed = self.merge(passes);
+                let mut changed = false;
+                if passes & (FOLD | REUSE | FACTS | LOADS | DOM_LOADS) != 0 {
+                    changed |= self.merge(passes);
+                }
                 if passes & FOLD != 0 {
                     changed |= self.prune();
+                }
+                // (What left a loop can be the same as a value outside it:
+                // the next round's merge joins them.)
+                if passes & LICM != 0 {
+                    changed |= self.licm();
                 }
                 if !changed {
                     break;
@@ -2404,6 +2417,231 @@ impl Module {
         true
     }
 
+    /// Whether a `dx.op.*` call computes from its arguments alone and can
+    /// run where the title's code would not have run it: arithmetic that
+    /// reads no descriptor, resource, input or memory.
+    fn is_speculatable_call(name: &str) -> bool {
+        matches!(
+            name.split('.').next().unwrap_or(name),
+            "unary"
+                | "unaryBits"
+                | "binary"
+                | "tertiary"
+                | "quaternary"
+                | "isSpecialFloat"
+                | "legacyF16ToF32"
+                | "legacyF32ToF16"
+                | "dot2"
+                | "dot3"
+                | "dot4"
+        )
+    }
+
+    /// Whether instruction `i` of a loop may run in the block before the
+    /// loop instead. `guaranteed`: it runs on every entry of the loop with
+    /// the lanes of that block (it is on the straight way from the loop's
+    /// head, before any call with an effect); otherwise it must be safe to
+    /// run where the title's code might not have run it.
+    fn can_hoist(&self, effects: &[Effect], i: u32, guaranteed: bool) -> bool {
+        match &self.insts[i as usize].op {
+            // A division traps on a zero divisor (and the signed one on -1).
+            Op::Bin(Bin::UDiv | Bin::URem, _, rhs) => self.int_k(*rhs).is_some_and(|(_, k)| k != 0),
+            Op::Bin(Bin::SDiv, _, rhs) => self.int_k(*rhs).is_some_and(|(bits, k)| k != 0 && signed(bits, k) != -1),
+            Op::Bin(..) | Op::Cast(..) | Op::Cmp(..) | Op::Select(..) | Op::Extract(..) | Op::Gep(..) => true,
+            Op::Load(_) => guaranteed && self.class(effects, i) == Effect::Pure,
+            Op::Call(f, args) => {
+                if self.class(effects, i) != Effect::Pure {
+                    return false;
+                }
+                if guaranteed {
+                    return true;
+                }
+                let name = self.funcs[*f as usize].name.as_str();
+                let name = name.strip_prefix("dx.op.").unwrap_or(name);
+                // A constant buffer's row at a constant index reads the same
+                // in every lane and lies inside the buffer the translation
+                // binds: the lighting loops read their rows again each turn.
+                Self::is_speculatable_call(name)
+                    || (name.starts_with("cbufferLoadLegacy") && args.get(2).is_some_and(|&row| self.int_k(row).is_some()))
+            }
+            Op::Store(..) | Op::AtomicRmw(..) | Op::CmpXchg(..) | Op::Phi(_) => false,
+        }
+    }
+
+    /// [`LICM`]: instructions of a loop that compute the same value in every
+    /// turn (no effect, operands made outside the loop) move to the block
+    /// that enters it, innermost loops first. A loop entered from a branch
+    /// gets a block of its own before it when something moves. Returns
+    /// whether anything moved; one loop's instructions move per call where a
+    /// block was added (the caller's rounds come back for the rest).
+    fn licm(&mut self) -> bool {
+        if self.blocks.is_empty() {
+            return false;
+        }
+        let effects = self.effects();
+        let tree = self.dominator_tree();
+        let n = self.blocks.len();
+        let mut idom = vec![usize::MAX; n];
+        idom[0] = 0;
+        for (b, children) in tree.children.iter().enumerate() {
+            for &c in children {
+                idom[c] = b;
+            }
+        }
+        // `a` dominates `b`.
+        let dominates = |a: usize, mut b: usize| loop {
+            if a == b {
+                return true;
+            }
+            if b == 0 || idom[b] == usize::MAX {
+                return false;
+            }
+            b = idom[b];
+        };
+        // Loops by head: the blocks that reach a branch back to it.
+        let mut latches: HashMap<usize, Vec<usize>> = HashMap::new();
+        for &b in &tree.order {
+            for &s in successors(self.blocks[b].term).iter() {
+                if dominates(s, b) {
+                    latches.entry(s).or_default().push(b);
+                }
+            }
+        }
+        let mut loops: Vec<(usize, Vec<bool>, usize)> = Vec::new();
+        for (head, back) in latches {
+            if head == 0 {
+                continue;
+            }
+            let mut inside = vec![false; n];
+            inside[head] = true;
+            let mut work: Vec<usize> = Vec::new();
+            for b in back {
+                if !inside[b] {
+                    inside[b] = true;
+                    work.push(b);
+                }
+            }
+            while let Some(b) = work.pop() {
+                for &p in &tree.preds[b] {
+                    if !inside[p] {
+                        inside[p] = true;
+                        work.push(p);
+                    }
+                }
+            }
+            let size = inside.iter().filter(|&&x| x).count();
+            loops.push((head, inside, size));
+        }
+        loops.sort_by_key(|l| (l.2, l.0));
+        let mut def_block = vec![usize::MAX; self.insts.len()];
+        for &b in &tree.order {
+            for &i in self.blocks[b].phis.iter().chain(&self.blocks[b].body) {
+                def_block[i as usize] = b;
+            }
+        }
+        let mut moved = false;
+        for (head, inside, _) in &loops {
+            let (head, inside) = (*head, inside);
+            let mut entries = tree.preds[head].iter().copied().filter(|&p| !inside[p]);
+            let (Some(entry), None) = (entries.next(), entries.next()) else {
+                continue;
+            };
+            // The block before the loop: `entry` itself when it only goes to
+            // the head, a new one when `entry` branches (made when needed).
+            let mut before = match self.blocks[entry].term {
+                Some(Term::Br(t)) if t == head => Some(entry),
+                Some(Term::CondBr(_, t, f)) if (t == head) != (f == head) => None,
+                _ => continue,
+            };
+            // The straight way from the head: blocks every entry runs, up to
+            // a call with an effect (a discard changes the lanes after it).
+            let mut straight = vec![false; n];
+            let mut at = head;
+            loop {
+                straight[at] = true;
+                let stops = self.blocks[at].body.iter().any(|&i| {
+                    matches!(self.insts[i as usize].op, Op::Call(..)) && self.class(&effects, i) == Effect::Writes
+                });
+                match self.blocks[at].term {
+                    Some(Term::Br(next))
+                        if !stops && inside[next] && next != head && tree.preds[next].len() == 1 && !straight[next] =>
+                    {
+                        at = next;
+                    }
+                    _ => break,
+                }
+            }
+            let blocks: Vec<usize> = tree.order.iter().copied().filter(|&b| inside[b]).collect();
+            let mut split = false;
+            loop {
+                let mut round = false;
+                for &b in &blocks {
+                    let mut guaranteed = straight[b];
+                    let body = std::mem::take(&mut self.blocks[b].body);
+                    let mut kept = Vec::with_capacity(body.len());
+                    for i in body {
+                        if matches!(self.insts[i as usize].op, Op::Call(..)) && self.class(&effects, i) == Effect::Writes {
+                            guaranteed = false;
+                        }
+                        let mut invariant = self.can_hoist(&effects, i, guaranteed);
+                        if invariant {
+                            for_each_operand(&self.insts[i as usize].op, |v| {
+                                if let V::Inst(o) = v {
+                                    let d = def_block[o as usize];
+                                    // (`n` and above: the block made before this loop.)
+                                    if d == usize::MAX || (d < n && (inside[d] || !dominates(d, entry))) {
+                                        invariant = false;
+                                    }
+                                }
+                            });
+                        }
+                        if !invariant {
+                            kept.push(i);
+                            continue;
+                        }
+                        let to = match before {
+                            Some(to) => to,
+                            None => {
+                                let to = self.new_block();
+                                self.blocks[to].term = Some(Term::Br(head));
+                                if let Some(Term::CondBr(c, t, f)) = self.blocks[entry].term {
+                                    let (t, f) = (if t == head { to } else { t }, if f == head { to } else { f });
+                                    self.blocks[entry].term = Some(Term::CondBr(c, t, f));
+                                }
+                                for k in 0..self.blocks[head].phis.len() {
+                                    let p = self.blocks[head].phis[k];
+                                    if let Op::Phi(incoming) = &mut self.insts[p as usize].op {
+                                        for (_, from) in incoming {
+                                            if *from == entry {
+                                                *from = to;
+                                            }
+                                        }
+                                    }
+                                }
+                                before = Some(to);
+                                split = true;
+                                to
+                            }
+                        };
+                        self.blocks[to].body.push(i);
+                        def_block[i as usize] = to;
+                        round = true;
+                        moved = true;
+                    }
+                    self.blocks[b].body = kept;
+                }
+                if !round {
+                    break;
+                }
+            }
+            if split {
+                // The tree no longer describes the blocks: the caller's next
+                // round looks at the other loops.
+                return true;
+            }
+        }
+        moved
+    }
     /// [`FOLD`]: a branch on a constant goes one way. The side not taken
     /// loses the branching block's values at its joins, and so do the joins
     /// of blocks that nothing reaches any more. Returns whether a branch

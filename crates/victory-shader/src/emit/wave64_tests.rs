@@ -1440,3 +1440,60 @@ fn console_threads_of_multidimensional_groups_are_one_each() {
     }
     eprintln!("ran on the hardware device: {ran:#?}");
 }
+
+/// A console wave64 compute program relaxed to host waves of 32 (`halves` without `exchange`)
+/// that selects per lane with `v_cndmask_b32_e64` on an untracked 64-bit scalar mask (`s[0:1]`).
+/// Lanes 32..63 run with `waveGetLaneIndex() == 0..31`, so `lane_bit` must use `console_lane()`
+/// (reading `hi` from `s1`) rather than `waveGetLaneIndex()` (which always reads `lo` from `s0`).
+#[test]
+fn relaxed_wave32_cndmask_reads_console_lane_bit() {
+    let cases = [
+        ("with_intra_half_dpp", true),
+        ("standalone_cndmask", false),
+    ];
+    let masks = [
+        (0x0000_0000u32, 0xFFFF_FFFFu32),
+        (0xAAAA_5555u32, 0x0F0F_F0F0u32),
+        (0xFFFF_FFFFu32, 0x0000_0000u32),
+    ];
+    for (label, with_dpp) in cases {
+        let mut body = vec![0xBF8C_C07F]; // s_waitcnt lgkmcnt(0)
+        if with_dpp {
+            body.extend_from_slice(&[
+                0x7E06_02FA, // v_mov_b32_dpp v3, v0 quad_perm:[0,1,2,3]
+                0xFF00_E400,
+            ]);
+        }
+        body.extend_from_slice(&[
+            0xD501_0001,
+            0x0001_0481, // v_cndmask_b32_e64 v1, 1, 2, s[0:1]
+            0x3404_0082, // v_lshlrev_b32 v2, 2, v0
+            0x38 << 26 | 0x1C << 18 | 1 << 12,
+            0x80 << 24 | 2 << 16 | 1 << 8 | 2, // buffer_store_dword v1, v2, s[8:11], 0 offen
+        ]);
+        let native = native(&body);
+        let p = ir::build(&native.code, native.wave64, native.vgprs).expect("ir::build");
+        assert!(
+            p.blocks.iter().flat_map(|b| &b.insts).any(|i| i.name() == "v_cndmask_b32"),
+            "{label}: expected v_cndmask_b32 in IR"
+        );
+        let shader = lowered_on(&native, &p, &HashSet::new(), 32)
+            .unwrap_or_else(|e| panic!("{label}: {e:?}"));
+        if let Ok(mut v) =
+            validator::Validator::load(validator::Validator::default_path().as_deref())
+        {
+            v.validate(&mut shader.dxil.clone())
+                .expect("DXIL validation failed");
+        }
+        let _one = super::valu_tests::ONE_AT_A_TIME
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        for (s0, s1) in masks {
+            if let Some(out) = whole_uav(&shader, [s0, s1], 64) {
+                let mask = u64::from(s0) | (u64::from(s1) << 32);
+                let want: Vec<u32> = (0..64u32).map(|t| 1 + (((mask >> t) & 1) as u32)).collect();
+                assert_eq!(out, want, "{label}: mask=({s0:#010x}, {s1:#010x})");
+            }
+        }
+    }
+}

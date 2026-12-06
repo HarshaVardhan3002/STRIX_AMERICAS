@@ -393,6 +393,36 @@ pub fn run(
     let exe_name = exe.file_name().unwrap_or_default().to_string_lossy();
     show(&exe_name, image.bind_imports(&with_dlls, policy)?);
     if execute {
+        use crate::prompts::{CodeOffset, HookOffsets, PointerOffset, Style};
+        let style = match std::env::var("VICTORY_PROMPTS") {
+            Ok(style) if style.eq_ignore_ascii_case("playstation") => Some(Style::PlayStation),
+            Ok(style) if style.eq_ignore_ascii_case("keyboard") => Some(Style::KeyCaps),
+            _ => None,
+        };
+        // The hook reads addresses that are fixed in this title build only.
+        const SUPPORTED: &str =
+            "b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93";
+        if let Some(style) = style {
+            if hash.as_str() == SUPPORTED {
+                let offsets = HookOffsets {
+                    movie_address_builder: PointerOffset(0x62f_3388),
+                    string_assign: CodeOffset(0xeb_ba60),
+                };
+                // SAFETY: the title image matches these offsets and has not run.
+                match unsafe { crate::prompts::hook::install(&image, offsets, style) } {
+                    Ok(()) => tracing::info!(?style, "button prompts enabled"),
+                    Err(error) => tracing::warn!(%error, ?style, "could not enable button prompts"),
+                }
+            } else {
+                tracing::warn!(
+                    build = %hash,
+                    ?style,
+                    "button prompts are unavailable for this title build"
+                );
+            }
+        }
+    }
+    if execute {
         let size = image.info().size_of_image as usize;
         // SAFETY: the image stays mapped, and nothing of it has run yet.
         unsafe { victory_loader::write_sites::apply_asked(&image_name, image.base(), size) };

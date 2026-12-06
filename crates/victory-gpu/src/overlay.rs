@@ -128,6 +128,12 @@ pub fn captured() -> bool {
     MENU.load(Relaxed) || picker::is_open()
 }
 
+/// Whether the cursor is to be hidden inside the window while the menu does
+/// not have the mouse (the menu's "Hide cursor", `VICTORY_HIDE_CURSOR`).
+pub fn hide_cursor() -> bool {
+    crate::live::HIDE_CURSOR.get()
+}
+
 /// Sets the F3 HUD visibility and persists it to `overlay.txt` across restarts.
 pub(crate) fn set_hud(shown: bool) {
     hud_at_start();

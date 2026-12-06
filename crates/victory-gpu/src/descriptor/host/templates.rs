@@ -79,7 +79,7 @@ impl HostHeap {
             return;
         }
         for index in first..first + n {
-            self.size_is(index, 0);
+            self.size_is(index, 0, 0);
         }
         let (Some(host), Some((nulls, most))) = (host(), nulls()) else {
             return;
@@ -197,6 +197,8 @@ pub(super) struct ListView {
     pub(super) twin: bool,
     /// Its entry in the table of view sizes ([`HostHeap::size_is`]).
     pub(super) size: u32,
+    /// Its format kind in the table of strides ([`HostHeap::size_is`]).
+    pub(super) kind: u32,
     pub(super) kept: Kept,
     pub(super) listed: Listed,
 }

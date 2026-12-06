@@ -882,6 +882,14 @@ impl<'a> Lower<'a> {
             // Code reading other lanes needs the console's wave size and
             // lane order; so do lane masks read as numbers, and LDS shared
             // within one wave, where the console compiler leaves out barriers.
+            let untracked_cndmask = |i: &Inst| {
+                i.name() == "v_cndmask_b32"
+                    && matches!(&i.fields, Fields::Valu(v) if matches!(
+                        v.src.get(2),
+                        Some(&Operand::Scalar { code, .. })
+                            if i.read(Reg::S(code)).is_some_and(|m| !x.st.masks.contains_key(&m))
+                    ))
+            };
             console_lanes = insts().any(|i| {
                 let n = i.name();
                 n.starts_with("ds_swizzle")
@@ -891,6 +899,7 @@ impl<'a> Lower<'a> {
                     || matches!(n, "v_readlane_b32" | "v_writelane_b32")
                     || matches!(&i.fields, Fields::Valu(v) if v.dpp.is_some())
                     || reads_mask_as_data(x.st, i)
+                    || untracked_cndmask(i)
                     // (gradients from the quad of lanes, `lane_gradients`)
                     || cs_derivatives_on() && matches!(n, "image_sample" | "image_sample_b")
             }) || lane_constant_masks(x.st)

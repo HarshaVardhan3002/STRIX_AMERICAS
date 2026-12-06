@@ -219,6 +219,15 @@ pub(crate) static REFLECT_LEAST: LiveF32 = LiveF32::new("VICTORY_REFLECT_STANDIN
 pub(crate) static REFLECT_SKYLIT: LiveBool = LiveBool::new("VICTORY_REFLECT_SKYLIT", || {
     std::env::var("VICTORY_REFLECT_SKYLIT").map_or(true, |v| !matches!(v.trim(), "0" | "off"))
 });
+/// Indoor air and glass froxels over windows and open doors seen from inside
+/// (`crate::ambient`, `VICTORY_AMBIENT_WINDOW_AIR`; off unless `1` or `on`:
+/// only interior columns are bounded, as before). With the camera indoors, the room's
+/// air in front of a window kept the window's unshadowed light: a white haze
+/// over every window seen from inside.
+pub(crate) static AMBIENT_WINDOW_AIR: LiveBool = LiveBool::new("VICTORY_AMBIENT_WINDOW_AIR", || {
+    std::env::var("VICTORY_AMBIENT_WINDOW_AIR").is_ok_and(|v| matches!(v.trim(), "1" | "on"))
+});
+
 /// Reflections and alpha froxels evaluate the outdoors/sky-lit gate per place
 /// from the smoothed local title diffuse light (`crate::ambient`,
 /// `VICTORY_AMBIENT_LOCAL_GATE`; on, `0` or `off`: whole-view median as before).
@@ -586,6 +595,20 @@ fn startup_card_changed() {
     crate::overlay::save("startup_card", if STARTUP_CARD.get() { "1" } else { "0" });
 }
 
+/// The cursor is hidden inside the window, except while the menu has the
+/// mouse (`VICTORY_HIDE_CURSOR` if set; else what the menu saved last; off
+/// by default). Saved when changed in the menu.
+pub(crate) static HIDE_CURSOR: LiveBool = LiveBool::new("VICTORY_HIDE_CURSOR", || {
+    match std::env::var_os("VICTORY_HIDE_CURSOR") {
+        Some(v) => v != "0",
+        None => crate::overlay::saved("hide_cursor").is_some_and(|v| v == "1"),
+    }
+});
+
+fn hide_cursor_changed() {
+    crate::overlay::save("hide_cursor", if HIDE_CURSOR.get() { "1" } else { "0" });
+}
+
 /// FSR frame generation (`crate::framegen`): `VICTORY_FSR_FRAMEGEN` if set;
 /// else what the menu saved last; off by default. It switches live once the
 /// swap chain is FFX's (made at the start when asked for and the DLL is
@@ -694,7 +717,7 @@ const fn number(value: &'static LiveF32, min: f32, max: f32, decimals: usize, un
 
 /// The switches the menu can change, in the order shown.
 pub(crate) fn entries() -> &'static [Entry] {
-    static ENTRIES: [Entry; 41] = [
+    static ENTRIES: &[Entry] = &[
         Entry {
             group: "Lighting",
             label: "Indirect light",
@@ -837,6 +860,13 @@ pub(crate) fn entries() -> &'static [Entry] {
         },
         Entry {
             group: "Lighting",
+            label: "Window haze fix",
+            description: "Indoors, the air and glass in front of windows and open doors are bounded like the rest of the room, up to the window, so windows seen from inside do not wear a white haze. Off by default (VICTORY_AMBIENT_WINDOW_AIR=1 at launch).",
+            kind: Kind::Bool(&AMBIENT_WINDOW_AIR),
+            apply: None,
+        },
+        Entry {
+            group: "Lighting",
             label: "Local outdoors gate",
             description: "Evaluate the outdoors and sky-lit gate per place from local diffuse light instead of a single whole-view median, so tunnel mouths, open garages and under-bridge water stay bounded while daylight outside stays untouched.",
             kind: Kind::Bool(&AMBIENT_LOCAL_GATE),
@@ -949,6 +979,13 @@ pub(crate) fn entries() -> &'static [Entry] {
         },
         Entry {
             group: "Overlay",
+            label: "Hide cursor",
+            description: "Hides the mouse cursor inside the game window. It still shows while the F1 drawer is open. Remembered for future runs.",
+            kind: Kind::Bool(&HIDE_CURSOR),
+            apply: Some(hide_cursor_changed),
+        },
+        Entry {
+            group: "Overlay",
             label: "Cheats tab",
             description: "Shows the Cheats tab in the F1 drawer (story mode: God Mode, heal, cash, wanted level, vehicle repair, weather, time, vehicle spawn). Off by default.",
             kind: Kind::Bool(&CHEATS),
@@ -983,7 +1020,7 @@ pub(crate) fn entries() -> &'static [Entry] {
             apply: Some(dof_changed),
         },
     ];
-    &ENTRIES
+    ENTRIES
 }
 
 /// The `VICTORY_*` variables of the environment, which the menu shows as
