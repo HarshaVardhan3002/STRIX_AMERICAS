@@ -339,6 +339,80 @@ pub(crate) fn compared(src: usize, len: usize, written: usize) {
     e.1 += written as u64;
 }
 
+/// Write-watch checks by host copy (start, length): checks, bytes asked
+/// about, nanoseconds, bytes found changed.
+static CHECKS: Mutex<Option<HashMap<(usize, usize), (u64, u64, u64, u64)>>> = Mutex::new(None);
+
+/// The copy at `start` (`len` bytes) asked about `bytes` of it, which took
+/// `ns`, and copied `changed`.
+pub(crate) fn checked(start: usize, len: usize, bytes: usize, ns: u64, changed: usize) {
+    let mut map = CHECKS.lock().unwrap_or_else(|e| e.into_inner());
+    let e = map.get_or_insert_with(HashMap::new).entry((start, len)).or_insert((0, 0, 0, 0));
+    e.0 += 1;
+    e.1 += bytes as u64;
+    e.2 += ns;
+    e.3 += changed as u64;
+}
+
+/// Kernel askings (`GetWriteWatch`) by 64 MiB region of title memory:
+/// askings, bytes, nanoseconds, refused.
+static ASKED: Mutex<Option<HashMap<usize, (u64, u64, u64, u64)>>> = Mutex::new(None);
+
+/// The kernel was asked about `len` bytes at `at`, which took `ns`.
+pub(crate) fn asked(at: usize, len: usize, ns: u64, refused: bool) {
+    let mut map = ASKED.lock().unwrap_or_else(|e| e.into_inner());
+    let e = map.get_or_insert_with(HashMap::new).entry(at >> 26).or_insert((0, 0, 0, 0));
+    e.0 += 1;
+    e.1 += len as u64;
+    e.2 += ns;
+    e.3 += u64::from(refused);
+}
+
+/// The copies asked about most since the last line, by time.
+fn checks_line(frames: f64) {
+    let map = CHECKS.lock().unwrap_or_else(|e| e.into_inner()).take();
+    let mut all: Vec<_> = map.into_iter().flatten().collect();
+    let total: u64 = all.iter().map(|e| e.1.2).sum();
+    all.sort_by_key(|e| std::cmp::Reverse(e.1.2));
+    let top: Vec<String> = all
+        .iter()
+        .take(16)
+        .map(|((start, len), (n, bytes, ns, changed))| {
+            format!(
+                "{start:#x}+{len:#x} {:.1}x {:.0}MB {:.2}ms {:.2}MB changed",
+                *n as f64 / frames,
+                *bytes as f64 / 1e6 / frames,
+                *ns as f64 / 1e6 / frames,
+                *changed as f64 / 1e6 / frames
+            )
+        })
+        .collect();
+    let asked = ASKED.lock().unwrap_or_else(|e| e.into_inner()).take();
+    let mut asked: Vec<_> = asked.into_iter().flatten().collect();
+    asked.sort_by_key(|e| std::cmp::Reverse(e.1.1));
+    let regions: Vec<String> = asked
+        .iter()
+        .take(12)
+        .map(|(region, (n, bytes, ns, refused))| {
+            format!(
+                "{:#x} {:.1}x {:.0}MB {:.2}ms {:.1} refused",
+                region << 26,
+                *n as f64 / frames,
+                *bytes as f64 / 1e6 / frames,
+                *ns as f64 / 1e6 / frames,
+                *refused as f64 / frames
+            )
+        })
+        .collect();
+    tracing::info!("kernel askings per frame by 64 MiB region: {}", regions.join("; "));
+    tracing::info!(
+        "write-watch checks per frame by copy: {} copies, {:.2} ms in all; most: {}",
+        all.len(),
+        total as f64 / 1e6 / frames,
+        top.join("; ")
+    );
+}
+
 /// A copy of `len` bytes from `src` (memory type `kind`) took `us`.
 pub(crate) fn range(src: usize, len: usize, us: u64, kind: u32) {
     let mut map = RANGES.lock().unwrap_or_else(|e| e.into_inner());
@@ -1788,6 +1862,7 @@ pub(crate) fn log(frames: f64) {
         .collect();
     tracing::info!("  list calls by thread: {} threads; {}", recorders.len(), busiest.join(", "));
     log_memory();
+    checks_line(frames);
     #[cfg(feature = "diagnostics")]
     crate::watch::alone_line(frames);
     let ranges = RANGES.lock().unwrap_or_else(|e| e.into_inner()).take();

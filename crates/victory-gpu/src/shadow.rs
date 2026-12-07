@@ -5862,6 +5862,11 @@ impl Shadow {
                 let copied = self.copy_stale(from, to, now, &written);
                 #[cfg(feature = "diagnostics")]
                 UPDATE_NS[1].fetch_add(taking.elapsed().as_nanos() as u64, Ordering::Relaxed);
+                #[cfg(feature = "diagnostics")]
+                crate::copystat::checked(
+                    self.start as usize, self.len as usize, to - from,
+                    (taking - asking).as_nanos() as u64, copied,
+                );
                 self.refresh_check(from, to, now, &written);
                 #[cfg(feature = "diagnostics")]
                 {

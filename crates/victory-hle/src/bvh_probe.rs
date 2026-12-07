@@ -147,6 +147,23 @@ struct Counts {
     copies: [u64; 3],
     rehydrate_calls: u64,
     rehydrated: u64,
+    /// Where the memory the builds name lies (diagnostics): by kind (0
+    /// destination, 1 scratch, 2 source, 3 instance descriptions, 4
+    /// vertices, 5 rehydrated destination) and 64 MiB region: how many, the
+    /// lowest and the highest address.
+    places: std::collections::BTreeMap<(u8, u64), (u64, u64, u64)>,
+}
+
+impl Counts {
+    fn place(&mut self, kind: u8, at: u64) {
+        if at == 0 || !cfg!(feature = "diagnostics") {
+            return;
+        }
+        let e = self.places.entry((kind, at >> 26)).or_insert((0, u64::MAX, 0));
+        e.0 += 1;
+        e.1 = e.1.min(at);
+        e.2 = e.2.max(at);
+    }
 }
 
 impl Counts {
@@ -154,6 +171,17 @@ impl Counts {
     fn build(&mut self, desc: &BuildDesc, geometries: &[GeometryDesc], postbuild: u32) {
         let i = &desc.inputs;
         let refit = i.flags & PERFORM_UPDATE != 0;
+        self.place(0, desc.dest);
+        self.place(1, desc.scratch);
+        if desc.source != desc.dest {
+            self.place(2, desc.source);
+        }
+        if i.kind == TOP {
+            self.place(3, i.descs);
+        }
+        for g in geometries.iter().filter(|g| g.kind == TRIANGLES) {
+            self.place(4, g.vertex_start);
+        }
         if i.kind == TOP {
             if refit {
                 self.top_refits += 1;
@@ -231,6 +259,15 @@ fn tally(f: impl FnOnce(&mut Counts, &mut Vec<(u32, u32)>)) {
     s.frame = frame;
     drop(state);
     tracing::info!("{}", line(&c, frames));
+    if c.places.is_empty() {
+        return;
+    }
+    let places: Vec<String> = c
+        .places
+        .iter()
+        .map(|(&(kind, _), &(n, lo, hi))| format!("{kind}:{lo:#x}..{hi:#x}x{n}"))
+        .collect();
+    tracing::info!("structure builder memory (VICTORY_BVH_PROBE; kind:lowest..highest x calls): {}", places.join(" "));
 }
 
 /// The line for `c` over `frames` frames.
@@ -346,6 +383,13 @@ extern "system" fn rehydrate(this: usize, list: usize, count: u32, descs: *const
     tally(|c, _| {
         c.rehydrate_calls += 1;
         c.rehydrated += u64::from(count);
+        if !descs.is_null() && count < 1 << 20 {
+            // SAFETY: the title passes `count` descriptions, valid for the call.
+            for d in unsafe { std::slice::from_raw_parts(descs, count as usize) } {
+                c.place(5, d.dest);
+                c.place(2, d.source);
+            }
+        }
     });
     let original = ORIGINAL[2].load(Ordering::Relaxed);
     // SAFETY: as in `build`.

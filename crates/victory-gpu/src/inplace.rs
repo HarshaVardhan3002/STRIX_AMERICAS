@@ -1006,16 +1006,67 @@ pub(crate) fn beside_page(page: usize) -> Option<(usize, [usize; 8])> {
 /// walks the page tables to the end of the pages that share the first
 /// one's state: a millisecond in the title's big blocks, so ask when a
 /// copy is made, not when it is used).
+///
+/// A big run found so ([`BIG_RUN`] or more) is kept ([`PRIVATE_RUNS`]) and
+/// answers later questions inside it with no question to Windows: with
+/// ray tracing on, the title keeps its structures in blocks of 1-2 GB, and
+/// parts of them were opened again and again from the recording threads,
+/// each question walking the rest of the block: 3-22 ms a question, the
+/// stalls of a whole frame (runs vq-on, place-on, 12-07). The run is
+/// forgotten when the title frees, unmaps, remaps or allocates over any of
+/// it ([`forget_private`]). (A page in it the title made read-only since
+/// still answers yes: [`open`] then refuses or opens it, as for any part.)
 pub(crate) fn private_whole(at: usize, len: usize) -> bool {
+    let end = at.saturating_add(len);
+    if known_private(at, end) {
+        return true;
+    }
     // SAFETY: plain data filled in by the query.
     let mut info: mem::MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
     // SAFETY: a valid out pointer of the right size.
     let n = unsafe { mem::VirtualQuery(at as *const c_void, &mut info, size_of_val(&info)) };
-    n != 0
+    let whole = n != 0
         && info.State == mem::MEM_COMMIT
         && info.Type == mem::MEM_PRIVATE
-        && info.Protect == mem::PAGE_READWRITE
-        && (info.BaseAddress as usize).saturating_add(info.RegionSize) >= at.saturating_add(len)
+        && info.Protect == mem::PAGE_READWRITE;
+    let run = (info.BaseAddress as usize, (info.BaseAddress as usize).saturating_add(info.RegionSize));
+    if whole && info.RegionSize >= BIG_RUN {
+        PRIVATE_RUNS.write().unwrap_or_else(|e| e.into_inner()).insert(run.0, (run.1, info.AllocationBase as usize));
+    }
+    whole && run.1 >= end
+}
+
+/// The size from which a run of private, committed, read-write memory is
+/// kept ([`private_whole`]): Windows' question about less is quick.
+const BIG_RUN: usize = 64 << 20;
+
+/// Runs of private memory, committed and read-write, by start: their ends
+/// and the start of the allocation they are in.
+static PRIVATE_RUNS: std::sync::RwLock<BTreeMap<usize, (usize, usize)>> = std::sync::RwLock::new(BTreeMap::new());
+
+/// Whether `[at, end)` lies in a run of [`PRIVATE_RUNS`].
+fn known_private(at: usize, end: usize) -> bool {
+    let runs = PRIVATE_RUNS.read().unwrap_or_else(|e| e.into_inner());
+    runs.range(..=at).next_back().is_some_and(|(_, &(to, _))| to >= end)
+}
+
+/// The title freed, unmapped, remapped or allocated `[at, at + len)` (`len`
+/// 0: the whole allocation at `at`): the kept runs of any of it are
+/// forgotten.
+pub(crate) fn forget_private(at: usize, len: usize) {
+    let end = at.saturating_add(len.max(1));
+    let mut runs = PRIVATE_RUNS.write().unwrap_or_else(|e| e.into_inner());
+    if runs.is_empty() {
+        return;
+    }
+    let gone: Vec<usize> = runs
+        .iter()
+        .filter(|&(&from, &(to, base))| (from < end && at < to) || (len == 0 && base == at))
+        .map(|(&from, _)| from)
+        .collect();
+    for from in gone {
+        runs.remove(&from);
+    }
 }
 
 fn hr<T>(result: &windows::core::Result<T>) -> String {
@@ -1788,6 +1839,27 @@ pub(crate) mod tests {
             mem::VirtualProtect(base.cast(), K64, mem::PAGE_READONLY, &mut old);
             assert!(!private_whole(base as usize, 2 * K64), "a guarded page");
             mem::VirtualFree(base.cast(), 0, mem::MEM_RELEASE);
+        }
+    }
+
+    /// A big run is kept, answers inside it without Windows, and is
+    /// forgotten when the title frees it (here: the whole allocation).
+    #[test]
+    fn a_big_private_run_is_kept_until_freed() {
+        let size = 2 * BIG_RUN;
+        // SAFETY: an allocation of the test's own.
+        unsafe {
+            let base = mem::VirtualAlloc(std::ptr::null(), size, mem::MEM_RESERVE | mem::MEM_COMMIT, mem::PAGE_READWRITE) as usize;
+            assert_ne!(base, 0);
+            assert!(private_whole(base, K64));
+            assert!(known_private(base + size / 2, base + size), "kept after the first question");
+            assert!(!known_private(base, base + size + K64), "not past its end");
+            crate::watch::title_memory_freed(base, 0);
+            assert!(!known_private(base, base + K64), "forgotten with its allocation");
+            assert!(private_whole(base + K64, K64));
+            crate::watch::title_memory_freed(base + size / 2, K64);
+            assert!(!known_private(base, base + K64), "forgotten when a part of it is freed");
+            mem::VirtualFree(base as *mut c_void, 0, mem::MEM_RELEASE);
         }
     }
 
