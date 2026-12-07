@@ -81,7 +81,9 @@ fn series_s_output(asked: Option<(u32, u32)>, native: bool, pc_upscaler: bool) -
 
 /// Patches `prepared` for the PC FSR upscaler at 4K with `preset` and loads
 /// AMD's DLL (and frame generation's, if asked for); the image cache folder
-/// of the patched image. `from_menu`: the profile is the menu's choice, so
+/// of the patched image. `from_menu`: the profile is the menu's choice (no
+/// VICTORY_FSR_4K). The menu's FSR version is used whenever the start names
+/// none (no VICTORY_FSR_VERSION), whoever chose the profile.
 /// Applies the profile to `prepared` and selects either NVIDIA
 /// DLSS (when `VICTORY_DLSS=1`) or the PC FidelityFX FSR upscaler. The
 /// image's changes are the same in both console modes (the renderer and the
@@ -141,8 +143,9 @@ fn use_fsr(
     let dir = cfg.fidelityfx_dir.as_deref().context(
         "FSR 4K requires amd_fidelityfx_upscaler_dx12.dll. Set VICTORY_FIDELITYFX_DIR or [paths].fidelityfx_dir to its folder.",
     )?;
-    if from_menu
-        && std::env::var_os("VICTORY_FSR_VERSION").is_none()
+    // The menu's version for the next start, whenever the start names none:
+    // a launcher that sets only the profile (VICTORY_FSR_4K) still gets it.
+    if std::env::var_os("VICTORY_FSR_VERSION").is_none()
         && let Some(version) = victory_hle::modules::fidelityfx::saved_setting("fsr_version")
     {
         // SAFETY: Windows supports setting the environment across threads.
