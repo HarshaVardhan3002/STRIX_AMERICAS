@@ -1440,11 +1440,22 @@ impl Player {
                     self.device.CreateConstantBufferView(Some(&d), at);
                 }
                 (slot::SRV, true) => {
-                    let d = s
+                    let mut d = s
                         .desc
                         .as_ptr()
                         .cast::<D3D12_SHADER_RESOURCE_VIEW_DESC>()
                         .read_unaligned();
+                    // A shared-exponent view of a 32-bit integer texture made
+                    // without castable formats: the game's driver may take
+                    // it, but the runtime here loses the card. The bits are
+                    // read as integers instead (that effect's look is wrong in
+                    // the replay's picture; its cost is the same).
+                    if d.Format.0 == 67 /* R9G9B9E5_SHAREDEXP */
+                        && let Some(r) = res
+                        && matches!(r.GetDesc().Format.0, 39 | 42) /* R32_TYPELESS, R32_UINT */
+                    {
+                        d.Format.0 = 42; // R32_UINT
+                    }
                     self.device.CreateShaderResourceView(res, Some(&d), at);
                 }
                 (slot::SRV, false) if res.is_some() => {

@@ -333,6 +333,11 @@ pub(super) struct Recorder {
     pub(super) resources: RwLock<HashMap<u32, Arc<Res>>>,
     /// Buffers by their GPU address: size and id.
     addresses: RwLock<BTreeMap<u64, (u64, u32)>>,
+    /// Address ranges of buffers gone (start: bytes, id), for telling an
+    /// address no live buffer has from one a gone buffer had.
+    gone_addresses: Mutex<BTreeMap<u64, (u64, u32)>>,
+    /// Unknown addresses already told of.
+    told_unknown: Mutex<std::collections::BTreeSet<u64>>,
     pub(super) descriptors: RwLock<Heaps>,
     lists: RwLock<HashMap<usize, Arc<ListState>>>,
     pub(super) heaps: Mutex<HashMap<u32, wire::Heap>>,
@@ -427,6 +432,8 @@ impl Recorder {
             ids: Ids::default(),
             resources: RwLock::default(),
             addresses: RwLock::default(),
+            gone_addresses: Mutex::default(),
+            told_unknown: Mutex::default(),
             descriptors: RwLock::default(),
             lists: RwLock::default(),
             heaps: Mutex::default(),
@@ -521,7 +528,26 @@ impl Recorder {
                 res,
                 offset: address - start,
             },
-            _ => Va::Unknown { address },
+            _ => {
+                let mut told = lock(&self.told_unknown);
+                if told.len() < 32 && told.insert(address & !0xffff) {
+                    let gone = lock(&self.gone_addresses)
+                        .range(..=address)
+                        .next_back()
+                        .filter(|(start, (size, _))| address - **start < *size)
+                        .map(|(start, (size, id))| (*start, *size, *id));
+                    let below = read(&self.addresses).range(..=address).next_back().map(|(s, (n, i))| (*s, *n, *i));
+                    let above = read(&self.addresses).range(address..).next().map(|(s, (n, i))| (*s, *n, *i));
+                    tracing::warn!(
+                        address = format_args!("{address:#x}"),
+                        gone = ?gone.map(|(s, n, i)| format!("{s:#x}+{n} id {i}")),
+                        below = ?below.map(|(s, n, i)| format!("{s:#x}+{n} id {i}")),
+                        above = ?above.map(|(s, n, i)| format!("{s:#x}+{n} id {i}")),
+                        "recorder: an address in no live buffer (gone: a buffer that had it was released)"
+                    );
+                }
+                Va::Unknown { address }
+            }
         }
     }
 
@@ -629,8 +655,11 @@ impl Recorder {
                 write(&self.resources).remove(&id);
                 if va != 0 {
                     let mut all = write(&self.addresses);
-                    if all.get(&va).is_some_and(|&(_, i)| i == id) {
+                    if let Some(&(size, i)) = all.get(&va)
+                        && i == id
+                    {
                         all.remove(&va);
+                        lock(&self.gone_addresses).insert(va, (size, id));
                     }
                 }
                 lock(&self.states).remove(id);
@@ -1699,6 +1728,7 @@ unsafe extern "system" fn create_placed(
             this, heap, offset, desc, state, clear, iid, out,
         );
         if let Some((r, p)) = made(hr, out) {
+            let heap_ptr = heap;
             // One opened from memory was not seen made.
             let heap = r.ids.get(heap as usize).unwrap_or_else(|| {
                 let id = r.id();
@@ -1713,10 +1743,29 @@ unsafe extern "system" fn create_placed(
                 id
             });
             r.add(p, Place::Placed { heap, offset }, state.0, clear_of(clear));
+            // A buffer placed over memory of the title's (a heap opened on
+            // it: shared across adapters) is kept while recording. Its
+            // address is the heap's and stays good after the buffer is
+            // released, and the host goes on using it (the renderer port's
+            // windows); a buffer the recorder saw go would leave those
+            // addresses in no buffer, null in a replay. It owns no memory.
+            let opened = borrow::<ID3D12Heap>(heap_ptr).GetDesc().Flags.0 & D3D12_HEAP_FLAG_SHARED_CROSS_ADAPTER.0 != 0;
+            if opened && (*desc).Dimension == D3D12_RESOURCE_DIMENSION_BUFFER {
+                lock(&KEPT_PLACED).push(KeptPlaced((*borrow::<IUnknown>(p)).clone()));
+            }
         }
         hr
     }
 }
+
+/// Buffers placed over the title's memory, kept while recording
+/// ([`create_placed`]).
+static KEPT_PLACED: Mutex<Vec<KeptPlaced>> = Mutex::new(Vec::new());
+
+/// A reference that is only held, never used.
+struct KeptPlaced(#[allow(dead_code)] IUnknown);
+// SAFETY: D3D12 objects are free-threaded; this one is only held.
+unsafe impl Send for KeptPlaced {}
 
 unsafe extern "system" fn create_reserved(
     this: Ptr,
