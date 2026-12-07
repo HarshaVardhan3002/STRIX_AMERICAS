@@ -195,6 +195,53 @@ pub(crate) fn available_ram() -> Option<u64> {
     ok.then_some(m.ullAvailPhys.min(m.ullAvailPageFile))
 }
 
+/// Whether an integrated card's budget is held to what the PC has free
+/// ([`unified_budget`]; `VICTORY_UMA_BUDGET=0`: the system's budget, as
+/// before).
+fn uma_budget_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_UMA_BUDGET").is_none_or(|v| v != "0"))
+}
+
+/// What the PC has free for the card on an integrated card ([`available_ram`]),
+/// looked at once a tenth of a second at most.
+fn available_ram_now() -> Option<u64> {
+    use std::sync::atomic::AtomicU64;
+    static LAST: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+    let tenth = now_ms() / 100 + 1;
+    if LAST[0].load(Ordering::Relaxed) == tenth {
+        return Some(LAST[1].load(Ordering::Relaxed));
+    }
+    let free = available_ram()?;
+    LAST[1].store(free, Ordering::Relaxed);
+    LAST[0].store(tenth, Ordering::Relaxed);
+    Some(free)
+}
+
+/// Kept free of the PC's memory when an integrated card's textures are let
+/// in ([`unified_budget`]).
+const UMA_KEEP_FREE: u64 = 4 << 30;
+/// The least budget an integrated card is given ([`unified_budget`]).
+const UMA_LEAST: u64 = 4 << 30;
+
+/// The budget of an integrated card's memory: the system's, but no more
+/// than what is in use now and what the PC has `free` (its free memory or
+/// its commit left, the smaller) less [`UMA_KEEP_FREE`]; never under
+/// [`UMA_LEAST`] (nor over the system's).
+///
+/// On an integrated card the system's budget is no limit of the PC's: the
+/// Radeon 8060S with 64 GB said 113,381 MB, so the textures' line (85 % of
+/// it) was 96 GB. In the session of 2026-12-07 the textures kept grew from
+/// 16 to 49 GB in 1 h 45 min of driving, the process to 92 GB private,
+/// and it ended when the commit ran out (the system refused 7 MB).
+pub(crate) fn unified_budget(budget: u64, used: u64, free: Option<u64>) -> u64 {
+    let Some(free) = free.filter(|_| uma_budget_on()) else {
+        return budget;
+    };
+    let room = used.saturating_add(free.saturating_sub(UMA_KEEP_FREE));
+    budget.min(room.max(UMA_LEAST))
+}
+
 /// How long host copies of textures the title fills must have been idle to
 /// be let go, in milliseconds, and how many bytes of them go at most (the
 /// longest idle first): none but those of ten minutes while what is in use
@@ -1466,6 +1513,21 @@ pub(crate) fn warp_adapter() -> windows::core::Result<IDXGIAdapter> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_integrated_cards_budget_is_held_to_what_the_pc_has_free() {
+        use super::unified_budget;
+        const GB: u64 = 1 << 30;
+        // The 8060S at the crash: 113 GB said, 70 GB in use, 1 GB free.
+        assert_eq!(unified_budget(113 * GB, 70 * GB, Some(GB)), 70 * GB);
+        // Plenty free: what is in use and what is free, less 4 GB.
+        assert_eq!(unified_budget(113 * GB, 30 * GB, Some(30 * GB)), 56 * GB);
+        // Never over the system's budget, never under the least one.
+        assert_eq!(unified_budget(40 * GB, 30 * GB, Some(30 * GB)), 40 * GB);
+        assert_eq!(unified_budget(113 * GB, GB, Some(GB)), 4 * GB);
+        // Nothing known of the PC: the system's.
+        assert_eq!(unified_budget(113 * GB, 70 * GB, None), 113 * GB);
+    }
+
     /// The console's PRESENT bit is the host's PRESENT (0); its other bits
     /// are the host's, and its compression hints are dropped.
     #[test]
@@ -9550,7 +9612,32 @@ impl Host {
     pub(crate) fn video_memory(&self) -> Option<[u64; 4]> {
         let [own, shared] = self.sample_video_memory();
         let (own, shared) = (own?, shared?);
-        Some([own.Budget, own.CurrentUsage, shared.Budget, shared.CurrentUsage])
+        let budget = if self.unified_memory() {
+            unified_budget(own.Budget, own.CurrentUsage, available_ram_now())
+        } else {
+            own.Budget
+        };
+        Some([budget, own.CurrentUsage, shared.Budget, shared.CurrentUsage])
+    }
+
+    /// Whether the card's memory is the PC's own (an integrated card:
+    /// `D3D12_FEATURE_DATA_ARCHITECTURE::UMA`), asked once.
+    fn unified_memory(&self) -> bool {
+        static UMA: OnceLock<bool> = OnceLock::new();
+        *UMA.get_or_init(|| {
+            let mut a = D3D12_FEATURE_DATA_ARCHITECTURE::default();
+            // SAFETY: the structure and its size, which the call fills in.
+            let ok = unsafe {
+                self.device.CheckFeatureSupport(D3D12_FEATURE_ARCHITECTURE, (&raw mut a).cast(), size_of_val(&a) as u32)
+            }
+            .is_ok();
+            let uma = ok && a.UMA.as_bool();
+            tracing::info!(
+                uma,
+                "the card's memory is the PC's own: the textures' budget is held to what the PC has free (VICTORY_UMA_BUDGET)"
+            );
+            uma
+        })
     }
 
     /// Sample the local and non-local segments independently for the panel.
