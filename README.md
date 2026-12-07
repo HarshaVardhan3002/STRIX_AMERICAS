@@ -76,17 +76,20 @@ built for RX 9000 cards and costs about 11% of the frames on an RX 7900 XTX.
 
 With no controller in use, the mouse and keyboard drive the game (`VICTORY_CONTROLS=auto`;
 `mnk` always, `pad` never). Click in the window to capture the mouse; Alt+Tab, F1 or F6 let it go.
+The keys follow the classic open-world PC layout.
 
 - The mouse turns the camera 1:1 (raw input, no Windows pointer speed): `[` and `]` change the
-  sensitivity while playing.
-- On foot: WASD move, Shift sprint, Space jump, Ctrl crouch, F enter a vehicle, E interact,
-  R reload, left / right mouse fire / aim, Tab or mouse button 4 the weapon wheel, Q or mouse
-  button 5 cover, C or the middle button look behind, V camera, Esc / P / M pause and map,
-  the arrow keys the D-pad. Hold Alt to steer the right stick with the mouse (lockpicking,
-  fishing).
-- In the driver's seat: W / S gas and brake, A / D steer, Space handbrake, Shift / Ctrl lean;
-  the left mouse button is the right shoulder button. F8 cycles the vehicle
-  camera's re-centering (auto: 1.5 s after the mouse moves it; off; the game's own).
+  sensitivity while playing, or set `cm_per_360` and `mouse_dpi` in `controls.ini` to match
+  another game exactly.
+- On foot: WASD move, Shift sprint, Space jump, Ctrl duck, R reload, Q cover, F enter a vehicle,
+  E context action, Tab (or mouse button 4) the weapon wheel, C look behind, V camera, Caps Lock
+  special, Alt (held) the character wheel, Up or the middle button the phone, Esc / P pause,
+  M map. Left / right mouse fire / aim; the wheel changes weapon. Hold mouse button 5 to steer
+  the right stick with the mouse (lockpicking, fishing).
+- In the driver's seat: W / S gas and brake, A / D steer, Space handbrake, Shift / Ctrl lean,
+  E horn, H headlights, Q radio wheel, `.` next station, F leave; the left
+  mouse button fires. F8 cycles the vehicle camera's re-centering (auto: 1.5 s after the
+  mouse moves it; off; the game's own).
 - On the world map the cursor is free: click sets a waypoint, drag pans, the wheel zooms.
 
 To change keys or the sensitivity, copy `docs/controls.example.ini.txt` to

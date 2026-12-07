@@ -241,7 +241,7 @@ pub(crate) const CONTROLS: &[ControlMeta] = &[
         key: "look_behind",
         aliases: &["rs"],
         label: "Look behind (RS)",
-        about: "Right stick click: look behind you (MMB also triggers RS).",
+        about: "Right stick click: look behind you.",
         default_text: "C",
     },
     ControlMeta {
@@ -269,14 +269,14 @@ pub(crate) const CONTROLS: &[ControlMeta] = &[
         key: "dpad_up",
         aliases: &["dpadup"],
         label: "D-pad Up (Phone)",
-        about: "D-pad Up: phone / menu up.",
+        about: "D-pad Up: phone / menu up (also the middle mouse button).",
         default_text: "Up",
     },
     ControlMeta {
         key: "dpad_down",
         aliases: &["dpaddown"],
         label: "D-pad Down",
-        about: "D-pad Down: character switch / menu down.",
+        about: "D-pad Down: character switch / menu down (also Alt, held: the character wheel).",
         default_text: "Down",
     },
     ControlMeta {
@@ -298,14 +298,14 @@ pub(crate) const CONTROLS: &[ControlMeta] = &[
         aliases: &["rt"],
         label: "Shoot fallback (RT)",
         about: "Keyboard fallback for Right Trigger (LMB always fires/accelerates).",
-        default_text: "X",
+        default_text: "",
     },
     ControlMeta {
         key: "aim_key",
         aliases: &["lt"],
         label: "Aim fallback (LT)",
         about: "Keyboard fallback for Left Trigger (RMB always aims/brakes).",
-        default_text: "Z",
+        default_text: "",
     },
     ControlMeta {
         key: "handbrake",
@@ -319,7 +319,7 @@ pub(crate) const CONTROLS: &[ControlMeta] = &[
         aliases: &["rightstickmouse"],
         label: "Mouse -> Right stick",
         about: "Hold under VICTORY_MOUSE_CAMERA=direct to steer the 360-degree Right Stick with mouse (minigames).",
-        default_text: "Alt",
+        default_text: "Mouse5",
     },
 ];
 
@@ -346,6 +346,9 @@ struct Bindings {
     /// Modifier held under `VICTORY_MOUSE_CAMERA=direct` to steer the analog Right Stick
     /// with the mouse (carjacking, lockpicking, fishing; default Alt).
     right_stick_mouse_vk: u8,
+    /// Keys that mean something else in the driver's seat (`keyboard_driving`):
+    /// they replace that key's on-foot binding there (horn, headlights, radio).
+    vehicle_buttons: Vec<(u8, u32)>,
 }
 
 fn parse_vk(name: &str) -> Option<u8> {
@@ -598,10 +601,22 @@ fn build_bindings(custom: &HashMap<String, String>) -> Bindings {
     push_bind(&["dpaddown", "dpad_down"], 0x28, DOWN);
     push_bind(&["dpadleft", "dpad_left"], 0x25, LEFT);
     push_bind(&["dpadright", "dpad_right"], 0x27, RIGHT);
-    buttons.push((b'1', UP));
-    buttons.push((b'2', DOWN));
-    buttons.push((b'3', LEFT));
-    buttons.push((b'4', RIGHT));
+    // Held Alt opens the character wheel (D-pad Down held), as on the classic PC layout.
+    push_bind(&["character_wheel"], 0x12, DOWN);
+
+    // In the driver's seat: E horn (LS), H headlights (D-pad Right), Q radio wheel
+    // and "." next station (D-pad Left).
+    let mut vehicle_buttons: Vec<(u8, u32)> = Vec::new();
+    for (names, default, bit) in [
+        (&["horn"][..], b'E', LEFT_STICK),
+        (&["headlights"][..], b'H', RIGHT),
+        (&["radio_wheel"][..], b'Q', LEFT),
+        (&["next_radio"][..], 0xBE, LEFT),
+    ] {
+        for vk in key_for(names, default) {
+            vehicle_buttons.push((vk, bit));
+        }
+    }
 
     let single_key = |names: &[&str], default: u8| -> u8 {
         for &name in names {
@@ -623,14 +638,18 @@ fn build_bindings(custom: &HashMap<String, String>) -> Bindings {
     Bindings {
         buttons,
         focus_vks: key_for(&["focus"], 0x14),
-        left_trigger_vk: single_key(&["lt", "aim_key"], b'Z'),
-        right_trigger_vk: single_key(&["rt", "shoot_key"], b'X'),
+        // The mouse buttons aim and fire; no keyboard copies by default (Z and X
+        // are other actions on the classic layout).
+        left_trigger_vk: single_key(&["lt", "aim_key"], 0),
+        right_trigger_vk: single_key(&["rt", "shoot_key"], 0),
         move_up: single_key(&["moveup", "move_up"], b'W'),
         move_down: single_key(&["movedown", "move_down"], b'S'),
         move_left: single_key(&["moveleft", "move_left"], b'A'),
         move_right: single_key(&["moveright", "move_right"], b'D'),
         handbrake_vk: single_key(&["handbrake"], 0x20),
-        right_stick_mouse_vk: single_key(&["rightstickmouse", "right_stick_mouse"], 0x12),
+        // Mouse button 5: Alt is the character wheel.
+        right_stick_mouse_vk: single_key(&["rightstickmouse", "right_stick_mouse"], 0x06),
+        vehicle_buttons,
     }
 }
 
@@ -773,6 +792,28 @@ fn store() -> &'static Mutex<LiveStore> {
             && v.is_finite() && v >= 0.01 {
                 sens = v;
             }
+        // `cm_per_360` with `mouse_dpi`: the mouse travel for one full turn, the
+        // number other games' sensitivity converters give, set exactly.
+        let cm360 = custom
+            .get("cm_per_360")
+            .cloned()
+            .or_else(|| std::env::var("VICTORY_MOUSE_CM360").ok())
+            .and_then(|s| s.trim().parse::<f32>().ok())
+            .filter(|v| v.is_finite() && *v > 0.5);
+        let dpi = custom
+            .get("mouse_dpi")
+            .cloned()
+            .or_else(|| std::env::var("VICTORY_MOUSE_DPI").ok())
+            .and_then(|s| s.trim().parse::<f32>().ok())
+            .filter(|v| v.is_finite() && *v >= 50.0);
+        match (cm360, dpi) {
+            (Some(cm), Some(dpi)) => {
+                sens = sens_for_cm360(cm, dpi, crate::mousehook::base_radians_per_count());
+                tracing::info!(cm_per_360 = cm, mouse_dpi = dpi, sensitivity = sens, "mouse: sensitivity set from cm per 360");
+            }
+            (Some(_), None) => tracing::warn!("mouse: cm_per_360 needs mouse_dpi (your mouse's DPI) too; not applied"),
+            _ => {}
+        }
         if let Some(v) = custom.get("invert_y") {
             invert_y = v == "1" || v.eq_ignore_ascii_case("true") || v.eq_ignore_ascii_case("on");
         }
@@ -817,6 +858,13 @@ fn store() -> &'static Mutex<LiveStore> {
         sync_atomics(&live);
         Mutex::new(live)
     })
+}
+
+/// The sensitivity multiplier that turns the camera 360 degrees in `cm` of
+/// mouse travel at `dpi`, given the camera's radians per count at 1.0.
+fn sens_for_cm360(cm: f32, dpi: f32, base: f32) -> f32 {
+    let counts = cm / 2.54 * dpi;
+    (std::f32::consts::TAU / counts / base).clamp(MIN_SENS, MAX_SENS)
 }
 
 /// Returns the active bindings snapshot (cached per thread via `CONFIG_REV` so
@@ -1053,7 +1101,7 @@ pub(crate) fn reset_standard_fps() -> Result<PathBuf, String> {
 
 /// The keys mouse & keyboard binds to each gamepad control (`controls.ini`,
 /// or the defaults), first choice first: what the key-cap prompts show
-/// (`larp_game::prompts::use_bound_keys`). The right stick's directions are
+/// (upstream's key-cap prompts). The right stick's directions are
 /// the mouse and are left out, so their prompts keep the stick's picture.
 pub fn bound_keys() -> Vec<(victory_core::pad::PadControl, Vec<u8>)> {
     let cfg = load_config();
@@ -1106,14 +1154,14 @@ fn bound_keys_of(cfg: &Bindings) -> Vec<(victory_core::pad::PadControl, Vec<u8>)
         (C::B, keys(B)),
         (C::X, keys(X)),
         (C::Y, keys(Y)),
-        (C::Up, keys(UP)),
+        (C::Up, then_mouse(keys(UP), VK_MBUTTON)),
         (C::Down, keys(DOWN)),
         (C::Left, keys(LEFT)),
         (C::Right, keys(RIGHT)),
         (C::LeftShoulder, then_mouse(keys(LEFT_SHOULDER), VK_XBUTTON1)),
         (C::RightShoulder, then_mouse(keys(RIGHT_SHOULDER), VK_XBUTTON2)),
         (C::LeftStick, keys(LEFT_STICK)),
-        (C::RightStick, then_mouse(keys(RIGHT_STICK), VK_MBUTTON)),
+        (C::RightStick, keys(RIGHT_STICK)),
         // The mouse buttons are the triggers first (`mnk_pad`): aim and shoot.
         (C::LeftTrigger, then(vec![VK_RBUTTON], &[cfg.left_trigger_vk])),
         (C::RightTrigger, then(vec![VK_LBUTTON], &[cfg.right_trigger_vk])),
@@ -1557,9 +1605,17 @@ fn eval_buttons(
         .filter(|&&(vk, _)| {
             !(driving && lean_key(vk))
                 && !(handbrake_active && vk == cfg.handbrake_vk)
+                && !(driving && cfg.vehicle_buttons.iter().any(|&(v, _)| v == vk))
                 && bound_vk_held(keys, mb, vk)
         })
         .fold(0u32, |all, &(_, bit)| all | bit);
+    if driving {
+        for &(vk, bit) in &cfg.vehicle_buttons {
+            if bound_vk_held(keys, mb, vk) {
+                buttons |= bit;
+            }
+        }
+    }
     if handbrake_active && bound_vk_held(keys, mb, cfg.handbrake_vk) {
         buttons |= A;
     }
@@ -1570,12 +1626,14 @@ fn eval_buttons(
 
     let mouse_claimed = |vk: u8| {
         cfg.buttons.iter().any(|&(k, _)| k == vk)
+            || (driving && cfg.vehicle_buttons.iter().any(|&(k, _)| k == vk))
             || cfg.focus_vks.contains(&vk)
             || (handbrake_active && cfg.handbrake_vk == vk)
             || (direct_active && cfg.right_stick_mouse_vk == vk)
     };
+    // The middle button opens the phone (D-pad Up), as on the classic PC layout.
     if mb & MB_MIDDLE != 0 && !mouse_claimed(0x04) {
-        buttons |= RIGHT_STICK;
+        buttons |= UP;
     }
     if mb & MB_X1 != 0 && !mouse_claimed(0x05) {
         buttons |= LEFT_SHOULDER;
@@ -1797,7 +1855,73 @@ mod tests {
             move_right: b'D',
             handbrake_vk: 0x20,
             right_stick_mouse_vk: 0x12,
+            vehicle_buttons: vec![(b'E', LEFT_STICK), (b'H', RIGHT), (b'Q', LEFT), (0xBE, LEFT)],
         }
+    }
+
+    #[test]
+    fn the_defaults_follow_the_classic_pc_layout() {
+        let cfg = build_bindings(&HashMap::new());
+        let on_foot = |vk: u8| eval_buttons(&cfg, &[ks(vk)], 0, false, false, true);
+        let driving = |vk: u8| eval_buttons(&cfg, &[ks(vk)], 0, true, false, true);
+        // On foot.
+        assert_eq!(on_foot(0x10), A, "Shift sprints");
+        assert_eq!(on_foot(0x20), X, "Space jumps");
+        assert_eq!(on_foot(0x11), LEFT_STICK, "Ctrl ducks");
+        assert_eq!(on_foot(b'R'), B, "R reloads");
+        assert_eq!(on_foot(b'Q'), RIGHT_SHOULDER, "Q takes cover");
+        assert_eq!(on_foot(b'F'), Y, "F enters a vehicle");
+        assert_eq!(on_foot(b'E'), RIGHT, "E is the context action");
+        assert_eq!(on_foot(0x09), LEFT_SHOULDER, "Tab is the weapon wheel");
+        assert_eq!(on_foot(b'C'), RIGHT_STICK, "C looks behind");
+        assert_eq!(on_foot(b'V'), VIEW, "V changes the camera");
+        assert_eq!(on_foot(0x12), DOWN, "Alt is the character wheel");
+        assert_eq!(on_foot(0x26), UP, "Up opens the phone");
+        assert_eq!(on_foot(0x14), LEFT_STICK | RIGHT_STICK, "Caps Lock is the special ability");
+        assert_eq!(on_foot(b'P'), MENU, "P pauses");
+        assert_eq!(on_foot(b'H'), 0, "H does nothing on foot");
+        for vk in *b"1234ZX" {
+            assert_eq!(on_foot(vk), 0, "{} is not bound", vk as char);
+        }
+        assert_eq!(eval_buttons(&cfg, &[], MB_MIDDLE, false, false, true), UP, "the middle button opens the phone");
+        assert_eq!(cfg.left_trigger_vk, 0);
+        assert_eq!(cfg.right_trigger_vk, 0);
+        assert_eq!(cfg.right_stick_mouse_vk, 0x06, "mouse button 5 steers the right stick");
+        // In the driver's seat.
+        assert_eq!(driving(b'E'), LEFT_STICK, "E is the horn");
+        assert_eq!(driving(b'H'), RIGHT, "H is the headlights");
+        assert_eq!(driving(b'Q'), LEFT, "Q is the radio wheel");
+        assert_eq!(driving(0xBE), LEFT, "period is the next station");
+        assert_eq!(driving(0x20), A, "Space is the handbrake");
+        assert_eq!(driving(b'F'), Y, "F leaves the vehicle");
+        assert_eq!(driving(b'R'), B, "R is the cinematic camera");
+        assert_eq!(driving(b'C'), RIGHT_STICK, "C looks behind");
+    }
+
+    #[test]
+    fn the_example_file_gives_the_defaults() {
+        let text = include_str!("../../../../../docs/controls.example.ini.txt");
+        let from_file = build_bindings(&parse_ini_text(text));
+        let defaults = build_bindings(&HashMap::new());
+        let mut a = from_file.buttons.clone();
+        let mut b = defaults.buttons.clone();
+        a.sort_unstable();
+        b.sort_unstable();
+        assert_eq!(a, b);
+        assert_eq!(from_file.vehicle_buttons, defaults.vehicle_buttons);
+        assert_eq!(from_file.right_stick_mouse_vk, defaults.right_stick_mouse_vk);
+        assert_eq!(from_file.left_trigger_vk, 0);
+        assert_eq!(from_file.focus_vks, defaults.focus_vks);
+    }
+
+    #[test]
+    fn cm_per_360_gives_one_turn_in_that_travel() {
+        let base = 0.0015;
+        let sens = sens_for_cm360(30.0, 800.0, base);
+        let counts = 30.0 / 2.54 * 800.0;
+        let turned = counts * base * sens;
+        assert!((turned - std::f32::consts::TAU).abs() < 1e-3, "{turned}");
+        assert_eq!(sens_for_cm360(0.6, 100.0, base), MAX_SENS);
     }
 
     fn keys_of(
@@ -1822,7 +1946,9 @@ mod tests {
         assert_eq!(keys_of(&bound, C::A), vec![0x10, 0x0D]);
         assert_eq!(keys_of(&bound, C::Right), vec![b'E', 0x27]);
         assert_eq!(keys_of(&bound, C::LeftStick), vec![0x11]);
-        assert_eq!(keys_of(&bound, C::RightStick), vec![b'C', 0x04]);
+        assert_eq!(keys_of(&bound, C::RightStick), vec![b'C']);
+        // The middle button is the phone (D-pad Up), as on the classic PC layout.
+        assert_eq!(keys_of(&bound, C::Up), vec![0x04]);
         assert_eq!(keys_of(&bound, C::LeftShoulder), vec![0x09, 0x05]);
         assert_eq!(keys_of(&bound, C::RightTrigger), vec![0x01, b'X']);
         assert_eq!(keys_of(&bound, C::LeftTrigger), vec![0x02, b'Z']);
