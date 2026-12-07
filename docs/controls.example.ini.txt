@@ -1,0 +1,46 @@
+; Optional mouse and keyboard settings. Copy this file to
+;   %LOCALAPPDATA%\revictory\controls.ini
+; (beside launcher.txt) and edit it; read when the game starts.
+
+sensitivity = 1.0
+invert_y = 0
+wheel_invert = 0
+; auto = the vehicle camera stays where the mouse left it for 1.5 s, then re-centers;
+; 0 = it stays where you left it; 1 = the game's own behaviour
+vehicle_auto_center = auto
+; 1 = at the wheel (cars, boats, bikes): move_up / move_down are gas / brake,
+; Shift / Ctrl lean, right / left mouse buttons are LB / RB (default); 0 = off
+keyboard_driving = 1
+
+; Movement (Left Stick)
+move_up = W
+move_down = S
+move_left = A
+move_right = D
+
+; Actions
+sprint = SHIFT
+confirm = ENTER
+jump = SPACE
+reload = R
+cancel = BACKSPACE
+enter_vehicle = F
+interact = E
+weapon_wheel = TAB
+cover = Q
+crouch = CTRL
+look_behind = C
+view = V
+menu = ESC
+pause = P
+map = M
+
+; Keyboard trigger fallbacks (Mouse LMB = shoot/gas, RMB = aim/brake are always active when mouse is captured)
+aim_key = Z
+shoot_key = X
+
+; D-Pad
+dpad_up = UP
+dpad_down = DOWN
+dpad_left = LEFT
+dpad_right = RIGHT

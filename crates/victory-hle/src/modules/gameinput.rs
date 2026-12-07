@@ -22,6 +22,12 @@ use super::xgameruntime::{HRESULT, S_OK};
 use crate::{HleExport, HleModule};
 use victory_core::pad::{fallback_key, PadControl};
 
+/// Mouse and keyboard (`VICTORY_CONTROLS=auto|mnk|pad`, `controls.ini`):
+/// raw mouse input, the 1:1 mouse camera (`crate::mousehook`), keyboard
+/// driving (`crate::vehicle`), the world map's mouse (`crate::mapmouse`).
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub mod mouse;
+
 mod hid;
 
 /// The documented errors.
@@ -134,6 +140,12 @@ pub(crate) fn cursor_locked() -> bool {
 
 /// Whether the overlay's menu has the keyboard and the mouse
 /// (`victory_gpu::overlay`): the title then reads nothing held.
+pub(crate) fn overlay_open() -> bool {
+    overlay_captured()
+}
+
+/// Whether the overlay's menu has the keyboard and the mouse (as
+/// [`overlay_open`]).
 fn overlay_captured() -> bool {
     #[cfg(windows)]
     {
@@ -289,6 +301,75 @@ struct KeyState {
 
 const _: () = assert!(size_of::<KeyState>() == 12 && size_of::<PadState>() == 28);
 
+impl PadState {
+    /// Whether anything on the pad is pressed or held off its rest.
+    fn pressed(&self) -> bool {
+        self.buttons != 0
+            || [self.left_trigger, self.right_trigger, self.left_x, self.left_y, self.right_x, self.right_y]
+                .iter()
+                .any(|v| v.abs() > 0.25)
+    }
+}
+
+/// A pad of the host's (not the script, not the keyboard) has pressed
+/// something since the start.
+static HOST_PAD_USED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Until when (microseconds, [`now`]) each host pad holds the input after it
+/// last pressed something: while one does, mouse and keyboard leave the pad
+/// to it (`VICTORY_CONTROLS=auto`).
+struct PadActivity([AtomicU64; PADS]);
+
+impl PadActivity {
+    const fn new() -> Self {
+        Self([const { AtomicU64::new(0) }; PADS])
+    }
+
+    fn observe(&self, slot: usize, pad: &PadState, now: u64) {
+        if pad.pressed() {
+            self.0[slot].store(now.saturating_add(300_000), Ordering::Relaxed);
+        }
+    }
+
+    fn gone(&self, slot: usize) {
+        self.0[slot].store(0, Ordering::Relaxed);
+    }
+
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    fn maps_keys(&self, mode: mouse::ControlsMode, ever_used: bool, now: u64) -> bool {
+        match mode {
+            mouse::ControlsMode::Auto => !self.0.iter().any(|until| now < until.load(Ordering::Relaxed)),
+            mouse::ControlsMode::Mnk => true,
+            // The stand-in table as before in pad mode.
+            mouse::ControlsMode::Pad => !ever_used,
+        }
+    }
+}
+
+static ACTIVITY: PadActivity = PadActivity::new();
+
+/// Whether mouse and keyboard drive the pad now ([`PadActivity`]).
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn maps_keys() -> bool {
+    ACTIVITY.maps_keys(mouse::controls_mode(), HOST_PAD_USED.load(Ordering::Relaxed), now())
+}
+
+/// Notes what the host's pads did, for [`maps_keys`].
+fn observe_host_pads(pads: &[Option<PadState>; PADS]) {
+    let at = now();
+    for (slot, pad) in pads.iter().enumerate() {
+        match pad {
+            Some(pad) => {
+                ACTIVITY.observe(slot, pad, at);
+                if pad.pressed() {
+                    HOST_PAD_USED.store(true, Ordering::Relaxed);
+                }
+            }
+            None => ACTIVITY.gone(slot),
+        }
+    }
+}
+
 /// Host input, or a fake in tests.
 trait Source: Send {
     /// The pad in host slot `slot`, `None` when the slot is empty.
@@ -306,6 +387,20 @@ trait Source: Send {
 }
 
 fn fallback(keys: &[KeyState]) -> PadState {
+    // (Not in this module's tests: they hold the stand-in table and the older
+    // PC mode, and the mode is read once per process from the environment;
+    // `mouse`'s own tests hold its bindings.)
+    #[cfg(all(windows, target_arch = "x86_64", not(test)))]
+    if mouse::mnk_enabled() {
+        static MAPPED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        let mapped = maps_keys();
+        if MAPPED.swap(mapped, Ordering::Relaxed) != mapped {
+            // Relative mouse packets received during the pad's turn must not
+            // all become one turn of the camera on hand-off.
+            mouse::discard_motion();
+        }
+        return if mapped { mouse::mnk_pad(keys) } else { PadState::default() };
+    }
     fallback_for(keys, pc_kbm())
 }
 
@@ -634,7 +729,12 @@ impl Hub {
             let pads: [_; PADS] =
                 std::array::from_fn(|slot| source.pad(slot).map(|pad| if captured { PadState::default() } else { pad }));
             let keys = if captured { Vec::new() } else { source.keys() };
+            observe_host_pads(&pads);
             let stand_in_active = self.one_pad || pads.iter().all(Option::is_none);
+            // The older PC mode's mouse (`VICTORY_KBM_PC`) stays out while the
+            // mouse and keyboard module has the mouse.
+            #[cfg(all(windows, target_arch = "x86_64", not(test)))]
+            let stand_in_active = stand_in_active && !mouse::mnk_enabled();
             let mouse = source.mouse_pad(stand_in_active && !captured);
             (pads, keys, mouse)
         };

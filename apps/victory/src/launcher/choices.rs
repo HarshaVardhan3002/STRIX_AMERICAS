@@ -12,6 +12,12 @@ const BASE: Set = &[
     ("VICTORY_RELAY_COPY", "1"),
     ("VICTORY_AMBIENT", "0.8"),
     ("VICTORY_FRAME_INTERVAL_MS", "33.333"),
+    // Mouse and keyboard: the mouse turns the title's camera 1:1, W/S are
+    // gas and brake in the driver's seat, and the vehicle camera stays where
+    // the mouse left it for a moment before it re-centers.
+    ("VICTORY_MOUSE_CAMERA", "direct"),
+    ("VICTORY_KEYBOARD_DRIVING", "1"),
+    ("VICTORY_VEHICLE_AUTO_CENTER", "auto"),
 ];
 const SAFE: Set = &[("VICTORY_UNDER_WIDE", "0"), ("VICTORY_LAND_ECHO", "0")];
 const NOT_SAFE: Set = &[("VICTORY_THIN", "1"), ("VICTORY_JOIN_PARTS", "8"), ("VICTORY_UPLOAD_AHEAD", "1")];

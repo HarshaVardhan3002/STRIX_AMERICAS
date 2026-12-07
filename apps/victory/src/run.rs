@@ -276,6 +276,17 @@ pub fn run(
     drop(original);
     victory_hle::runtime::set_main_image(image.base());
     victory_hle::runtime::set_image_path(image.base(), exe);
+    // Mouse and keyboard on the title's own code, before any title thread
+    // runs: the world map's mouse, the 1:1 mouse camera, keyboard driving and
+    // the vehicle camera's auto-center (build 1.0.2.1 only; each part checks
+    // the bytes it hooks and stays off otherwise).
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    // SAFETY: the mapped title image; no title thread runs yet.
+    unsafe {
+        victory_hle::mapmouse::install(image.base());
+        victory_hle::mousehook::install(image.base());
+        victory_hle::vehicle::install(&hash, image.base());
+    }
     println!(
         "mapped at      {:#x} (preferred {:#x})",
         image.base(),

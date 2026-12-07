@@ -71,3 +71,24 @@ shows the numbers. FSR profile and version chosen in F1 apply from the next star
 
 On RDNA 3 and RDNA 3.5 (RX 7000, Radeon 8060S), **FSR 3** is the better choice: FSR 4 is
 built for RX 9000 cards and costs about 11% of the frames on an RX 7900 XTX.
+
+### Mouse and keyboard
+
+With no controller in use, the mouse and keyboard drive the game (`VICTORY_CONTROLS=auto`;
+`mnk` always, `pad` never). Click in the window to capture the mouse; Alt+Tab, F1 or F6 let it go.
+
+- The mouse turns the camera 1:1 (raw input, no Windows pointer speed): `[` and `]` change the
+  sensitivity while playing.
+- On foot: WASD move, Shift sprint, Space jump, Ctrl crouch, F enter a vehicle, E interact,
+  R reload, left / right mouse fire / aim, Tab or mouse button 4 the weapon wheel, Q or mouse
+  button 5 cover, C or the middle button look behind, V camera, Esc / P / M pause and map,
+  the arrow keys the D-pad. Hold Alt to steer the right stick with the mouse (lockpicking,
+  fishing).
+- In the driver's seat: W / S gas and brake, A / D steer, Space handbrake, Shift / Ctrl lean;
+  the left mouse button is the right shoulder button. F8 cycles the vehicle
+  camera's re-centering (auto: 1.5 s after the mouse moves it; off; the game's own).
+- On the world map the cursor is free: click sets a waypoint, drag pans, the wheel zooms.
+
+To change keys or the sensitivity, copy `docs/controls.example.ini.txt` to
+`%LOCALAPPDATA%\revictory\controls.ini` and edit it. The mouse and keyboard code comes from
+upstream's newer engine and, before it, Darner (GPL-3.0, TrustNo1).

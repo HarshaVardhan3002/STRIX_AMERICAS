@@ -22,6 +22,9 @@
 //!    on, pass every thread start and end on to the attached images.
 
 #[cfg(windows)]
+/// Hooks on calls and function entries in the title's image (the mouse
+/// camera, the world map's mouse, keyboard driving: `victory_hle`).
+pub mod callhook;
 pub mod console_insn;
 pub mod constant_ring;
 mod crash;

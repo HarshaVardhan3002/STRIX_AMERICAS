@@ -219,6 +219,11 @@ $settings = @{
     # The title's own 30 fps cap, for steady pacing while the frame takes more than 33 ms at times.
     # -More @{VICTORY_FRAME_INTERVAL_MS='0'} uncaps it, '16.667' for 60 (also live in the menu).
     VICTORY_FRAME_INTERVAL_MS = '33.333'
+    # Mouse and keyboard: the mouse turns the camera 1:1, W/S are gas and brake
+    # in the driver's seat, the vehicle camera re-centers 1.5 s after the mouse.
+    VICTORY_MOUSE_CAMERA = 'direct'
+    VICTORY_KEYBOARD_DRIVING = '1'
+    VICTORY_VEHICLE_AUTO_CENTER = 'auto'
 }
 # The cap the menu was set to last (F1; -More @{VICTORY_FRAME_INTERVAL_MS=...} wins over it).
 $saved = Join-Path $env:LOCALAPPDATA 'revictory\overlay.txt'

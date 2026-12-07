@@ -291,7 +291,19 @@ extern "system" fn window_proc(
     // keyboard and the mouse: the title sees none of them then.
     #[cfg(windows)]
     if let Some(answer) = victory_gpu::overlay::input::message(hwnd as isize, message, wparam, lparam) {
+        // The mouse camera's hold (hidden, clipped cursor) let go while the
+        // menu has the mouse.
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        if victory_gpu::overlay::captured() && super::gameinput::mouse::mouse_captured() {
+            super::gameinput::mouse::set_capture(hwnd, false);
+        }
         return answer;
+    }
+    // Mouse and keyboard (`super::gameinput::mouse`): raw mouse input, the
+    // cursor's capture, the world map's mouse.
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    if super::gameinput::mouse::handle_window_message(hwnd, message, wparam, lparam) {
+        return 0;
     }
     // A user close (close button, Alt+F4, window or taskbar menu); a
     // console title never sees one, nor a WM_CLOSE from it.

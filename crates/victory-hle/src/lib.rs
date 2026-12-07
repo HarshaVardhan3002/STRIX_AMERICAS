@@ -26,6 +26,15 @@ mod title_settings;
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod title_cheats;
 pub mod bench;
+/// Mouse and keyboard on the title's own code (build 1.0.2.1; each part
+/// checks the bytes it hooks): the 1:1 mouse camera, the world map's mouse,
+/// the vehicle seat and keyboard driving.
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub mod mapmouse;
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub mod mousehook;
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub mod vehicle;
 pub mod profiles;
 /// What the title's settings update calls first when the overlay's menu may
 /// change its quality levels (`victory_loader::settings_hook`).
