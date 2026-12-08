@@ -94,16 +94,25 @@ fn one_arena() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("VICTORY_BVH_ONE_ARENA").is_none_or(|v| v != "0"))
 }
-/// `VICTORY_MEMORY_EVICT_FRAMES=<n>` (off without it): a page taken for a
+/// `VICTORY_MEMORY_EVICT_FRAMES=<n>` (300; `0`: never): a page taken for a
 /// view that is only read (the builder's input, a reading program's view),
 /// that no packed structure has bytes in and no builder was given to write, is
 /// given back when no list named it for `n` frames. What it held is the
 /// title's own bytes, so it can be taken again; a shader that still finds
-/// it by a pointer notes a fault, and the page is back the frame after.
+/// it by a pointer notes a fault, and the page is back the frame after (and
+/// kept from then on). On by default: without it the pages of every place
+/// the player had been stayed held, and a drive through the city took all
+/// 3 GiB in ten minutes; structures that came after found no page, and rays
+/// walked zeros in them for the rest of the run (wrong light and shadow).
+/// With it a 33-minute flight over the map stayed at 2 GiB, 7 of 4,500 pages
+/// given back asked for again.
 fn evict_frames() -> Option<u64> {
     static FRAMES: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
     *FRAMES.get_or_init(|| {
-        let n = std::env::var("VICTORY_MEMORY_EVICT_FRAMES").ok()?.trim().parse::<u64>().ok().filter(|&n| n > 0)?;
+        let n = match std::env::var("VICTORY_MEMORY_EVICT_FRAMES") {
+            Ok(v) => v.trim().parse::<u64>().ok().filter(|&n| n > 0)?,
+            Err(_) => 300,
+        };
         tracing::info!(frames = n, "title memory by address: pages only read are given back when unnamed that long (VICTORY_MEMORY_EVICT_FRAMES)");
         Some(n)
     })
