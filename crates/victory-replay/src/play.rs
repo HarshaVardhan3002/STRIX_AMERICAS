@@ -183,6 +183,26 @@ pub(crate) fn poke(pokes: &[Poke], res: u32, at: u64, into: &mut [u8]) -> usize 
     put
 }
 
+/// Whether `--no-barriers` applies to the list at this place of the frame:
+/// every list, or with `VICTORY_REPLAY_NO_BARRIERS_IN=<from>..<to>[,...]`
+/// (places as the report's costliest lists name them, both included) only
+/// those, to find where the frame's drains cost.
+fn barrier_lists(place: u32) -> bool {
+    static RANGES: std::sync::OnceLock<Vec<(u32, u32)>> = std::sync::OnceLock::new();
+    let ranges = RANGES.get_or_init(|| {
+        std::env::var("VICTORY_REPLAY_NO_BARRIERS_IN")
+            .unwrap_or_default()
+            .split(',')
+            .filter_map(|part| {
+                let part = part.trim();
+                let (from, to) = part.split_once("..").unwrap_or((part, part));
+                Some((from.trim().parse().ok()?, to.trim().parse().ok()?))
+            })
+            .collect()
+    });
+    ranges.is_empty() || ranges.iter().any(|&(from, to)| (from..=to).contains(&place))
+}
+
 /// [`poke`] into `len` bytes from byte `offset` of a mapped upload buffer.
 fn poke_staging(pokes: &[Poke], res: u32, at: u64, staging: &ID3D12Resource, offset: u64, len: u64) -> usize {
     if !pokes.iter().any(|p| p.res == res && p.at < at + len && at < p.at + p.bytes.len() as u64) {
@@ -2676,7 +2696,7 @@ impl Player {
                     (cmds, n) = edit::skip_pipelines(cmds, &hash);
                     hashed += n;
                 }
-                if o.no_barriers {
+                if o.no_barriers && barrier_lists(here) {
                     (cmds, n) = edit::no_uav_barriers(cmds);
                     uavs += n;
                 }
