@@ -212,6 +212,7 @@ pub(crate) fn log() {
         return;
     }
     let s = STATS.each_ref().map(|s| s.load(Relaxed));
+    tracing::info!(waited_ms = format_args!("{:.1}", crate::draw::bake_waited_ms()), "decoration bakes: of their time, waiting for uploads on their way (VICTORY_BAKE_WAIT_OWN)");
     tracing::info!(
         "textures uploaded ahead of the title's decoration bakes: {} draws with what they sample alone, {:.1} ms (longest {:.1}); {} with all that \
          was due, {:.1} ms (longest {:.1}); since the start (VICTORY_BAKE_PICKS): {} alone; all for {} as their words were still watched, {} as they are \

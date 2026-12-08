@@ -245,6 +245,29 @@ pub(crate) fn wait_idle(until: std::time::Instant) -> bool {
     true
 }
 
+/// Waits until `ready` says yes, no job is out any more, or `until`: woken
+/// at every job that lands (each call of `ready` may flip what landed).
+/// Whether `ready` said yes. For a draw that needs a few textures only,
+/// instead of [`wait_idle`], which waits for every upload of the world's too.
+pub(crate) fn wait_for(until: std::time::Instant, mut ready: impl FnMut() -> bool) -> bool {
+    loop {
+        if ready() {
+            return true;
+        }
+        let out = OUT.0.lock().unwrap_or_else(|e| e.into_inner());
+        if *out == 0 {
+            drop(out);
+            return ready();
+        }
+        let now = std::time::Instant::now();
+        if now >= until {
+            return false;
+        }
+        let wait = (until - now).min(std::time::Duration::from_millis(4));
+        drop(OUT.1.wait_timeout(out, wait).unwrap_or_else(|e| e.into_inner()));
+    }
+}
+
 /// A list is about to record an upload into `copy`: one on its way here runs
 /// first, and no other is taken after it.
 pub(crate) fn listed(copy: &HostTexture) {

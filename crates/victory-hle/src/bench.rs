@@ -349,6 +349,12 @@ pub enum Step {
         settle_s: f64,
         seconds: f64,
     },
+    /// One of the title's quality levels set as the menu does, held until
+    /// another step sets it (not saved: the menu's own apply path).
+    SetLevel {
+        level: String,
+        value: u32,
+    },
     Exit,
 }
 
@@ -734,6 +740,17 @@ pub fn parse_config(text: &str) -> Result<BenchConfig, String> {
                         name: sec.get_str("name").unwrap_or_else(|| format!("spot_{}", idx + 1)),
                         settle_s: sec.get_f64("settle_s").unwrap_or(cfg.settle_s),
                         seconds: sec.get_f64("seconds").unwrap_or(cfg.measure_s),
+                    },
+                    // The built-in sweep's, anywhere in a file (after a teleport
+                    // or a glide to where it should be measured).
+                    "quality_sweep" => Step::QualitySweep {
+                        skip: vec!["textureQuality", "taa", "computeScratchQuality"],
+                        settle_s: sec.get_f64("settle_s").unwrap_or(6.0),
+                        seconds: sec.get_f64("seconds").unwrap_or(12.0),
+                    },
+                    "set_level" => Step::SetLevel {
+                        level: sec.get_str("level").ok_or_else(|| format!("step #{}: set_level needs level", idx + 1))?,
+                        value: sec.get_f64("value").ok_or_else(|| format!("step #{}: set_level needs value", idx + 1))? as u32,
                     },
                     "exit" => Step::Exit,
                     other => return Err(format!("step #{}: unknown type '{other}'", idx + 1)),
@@ -1829,6 +1846,16 @@ mod title {
                         avg_fps = format_args!("{avg_fps:.2}"),
                         "BENCH_SPOT_END"
                     );
+                }
+                Step::SetLevel { level, value } => {
+                    let known = victory_gpu::overlay::feed::title_levels();
+                    match known.iter().find(|(n, _)| *n == level.as_str()) {
+                        Some(&(name, was)) => {
+                            let ok = set_levels(vec![(name, *value)]);
+                            tracing::info!(step = idx + 1, level = name, from = was, to = *value, taken = ok, "BENCH_STEP: set level");
+                        }
+                        None => tracing::warn!(step = idx + 1, %level, "BENCH_STEP: set level: the title has no such level (or they were not read)"),
+                    }
                 }
                 Step::QualitySweep { skip, settle_s, seconds } => {
                     tracing::info!(step = idx + 1, ?skip, settle_s, seconds, "BENCH_STEP: quality sweep");

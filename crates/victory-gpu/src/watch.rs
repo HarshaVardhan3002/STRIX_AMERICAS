@@ -4204,15 +4204,10 @@ fn guard(start: usize, end: usize) -> Option<Vec<usize>> {
         }
     };
     let mut came: Vec<(usize, bool)> = Vec::new();
-    let mut uncommitted_until = first;
+    let mut region = Region::new(first);
     for block in unsure {
         // One question for the blocks of a region.
-        if block >= uncommitted_until {
-            uncommitted_until = uncommitted_end(block);
-            #[cfg(feature = "diagnostics")]
-            tally(9, 1);
-        }
-        if block >= uncommitted_until {
+        if !region.uncommitted(block) {
             // The hole may have been given up, and its address be the
             // title's heap's, or code's, now: not ours to guard.
             came.push((block, is_view(block * BLOCK, (block + 1) * BLOCK)));
@@ -5399,19 +5394,14 @@ fn protect_here(g: &Guards, from: usize, to: usize) {
 /// [`protect_here`] block by block, of a run that could not be made read-only
 /// as one; the blocks' bits are set.
 fn protect_each(g: &Guards, from: usize, to: usize, set: &impl Fn(usize, usize) -> bool, note: &impl Fn(&Guards, usize, usize)) {
-    let mut uncommitted_until = from;
+    let mut region = Region::new(from);
     for block in from..to {
         // (Not one question a block of a region that is not there.)
-        if block >= uncommitted_until && set(block, block + 1) {
+        if block >= region.uncommitted && set(block, block + 1) {
             note(g, block, block + 1);
             continue;
         }
-        if block >= uncommitted_until {
-            uncommitted_until = uncommitted_end(block);
-            #[cfg(feature = "diagnostics")]
-            tally(9, 1);
-        }
-        if block < uncommitted_until {
+        if region.uncommitted(block) {
             let hole = known_holes() && placeholder(block);
             #[cfg(test)]
             in_flight(Step::Absent);
@@ -5427,17 +5417,66 @@ fn protect_each(g: &Guards, from: usize, to: usize, set: &impl Fn(usize, usize) 
 
 /// The end (exclusive) of the whole uncommitted blocks starting at `block`.
 fn uncommitted_end(block: usize) -> usize {
+    region_from(block).0
+}
+
+/// One question about the blocks from `block` on: the end (exclusive) of the
+/// whole uncommitted blocks starting there (`block` when it is committed),
+/// and the end of the blocks whose question would be answered the same: the
+/// committed run's, when it is committed. `VirtualQuery` walks the page
+/// tables to the end of the run it answers with: in the title's big blocks
+/// 13-25 ms a question (tl-city-2: 12 and more of them one after another,
+/// one per block of a committed run that would not be made read-only, while
+/// the submitting thread waited: frames of 250 ms). A loop over blocks asks
+/// again only past the second end ([`Region`]).
+fn region_from(block: usize) -> (usize, usize) {
     use windows_sys::Win32::System::Memory::{
-        MEM_FREE, MEM_RESERVE, MEMORY_BASIC_INFORMATION, VirtualQuery,
+        MEM_COMMIT, MEM_FREE, MEM_RESERVE, MEMORY_BASIC_INFORMATION, VirtualQuery,
     };
     // SAFETY: plain data filled in by the query.
     let mut info: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
     // SAFETY: a valid out pointer of the right size.
     let n = unsafe { VirtualQuery((block * BLOCK) as *const _, &mut info, size_of_val(&info)) };
+    let end = (info.BaseAddress as usize).saturating_add(info.RegionSize);
     if n != 0 && matches!(info.State, MEM_RESERVE | MEM_FREE) {
-        (info.BaseAddress as usize).saturating_add(info.RegionSize) / BLOCK
+        let until = end / BLOCK;
+        (until, until.max(block + 1))
+    } else if n != 0 && info.State == MEM_COMMIT && region_reuse() {
+        // Every block that begins before the run's end is in it, committed.
+        (block, end.div_ceil(BLOCK).max(block + 1))
     } else {
-        block
+        (block, block + 1)
+    }
+}
+
+/// Whether a loop over blocks takes a committed run's answer for all of its
+/// blocks (`VICTORY_REGION_REUSE`, on unless 0; A/B-able), not asking again
+/// for each.
+fn region_reuse() -> bool {
+    crate::toggled!("VICTORY_REGION_REUSE")
+}
+
+/// [`region_from`] for a loop over rising blocks: asks only past what the last
+/// answer covers.
+struct Region {
+    uncommitted: usize,
+    known: usize,
+}
+
+impl Region {
+    fn new(from: usize) -> Self {
+        Region { uncommitted: from, known: from }
+    }
+
+    /// Whether `block` is in uncommitted memory, asking only when the last
+    /// answer does not cover it.
+    fn uncommitted(&mut self, block: usize) -> bool {
+        if block >= self.known {
+            (self.uncommitted, self.known) = region_from(block);
+            #[cfg(feature = "diagnostics")]
+            tally(9, 1);
+        }
+        block < self.uncommitted
     }
 }
 

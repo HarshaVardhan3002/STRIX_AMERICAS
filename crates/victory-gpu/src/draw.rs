@@ -224,6 +224,23 @@ fn recheck_soon() -> bool {
 /// look reads 48 KiB, and a frame bakes up to sixteen times).
 const BAKE_AHEAD: [u64; 2] = [12, 2];
 
+/// Microseconds the bakes' draws waited for uploads ahead, since the last
+/// frame line ([`bake_waited_ms`]).
+static BAKE_WAITED_US: AtomicU64 = AtomicU64::new(0);
+
+/// The milliseconds the bakes' draws waited for uploads ahead since the last
+/// call, for the bakes' line.
+pub(crate) fn bake_waited_ms() -> f64 {
+    BAKE_WAITED_US.swap(0, Ordering::Relaxed) as f64 / 1e3
+}
+
+/// Whether a bake's draw waits for its own slots' uploads ahead only
+/// (`VICTORY_BAKE_WAIT_OWN`, on unless 0; A/B-able), not for every upload
+/// on its way.
+fn bake_wait_own() -> bool {
+    crate::toggled!("VICTORY_BAKE_WAIT_OWN")
+}
+
 /// What [`crate::descriptor::host::HostHeap::texture_news`] said when the
 /// pass before a bake last served all there was, plus one (0: it did not):
 /// until something is new, the next bakes of the frame need no pass.
@@ -3343,9 +3360,21 @@ impl State {
             };
             if need_ahead {
                 let until = began + std::time::Duration::from_millis(budget.0);
-                let landed = crate::texture::ahead::wait_idle(until);
+                let waited = std::time::Instant::now();
+                // Its own slots only (VICTORY_BAKE_WAIT_OWN, on unless 0):
+                // the world's uploads on their way are not waited for once
+                // this draw's are there; what is not on its way is uploaded
+                // in this list below either way.
+                let landed = match (bake_wait_own(), &picks) {
+                    (true, crate::bake::Picks::These(slots, _)) => crate::texture::ahead::wait_for(until, || {
+                        host.texture_slots_flip();
+                        slots_ready(slots)
+                    }),
+                    _ => crate::texture::ahead::wait_idle(until),
+                };
                 host.texture_slots_flip();
-                if !landed {
+                BAKE_WAITED_US.fetch_add(waited.elapsed().as_micros() as u64, Ordering::Relaxed);
+                if !landed && !bake_wait_own() {
                     once!("a draw of the title's decoration bake went on before every upload ahead had landed");
                 }
             }
